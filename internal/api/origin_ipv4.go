@@ -9,8 +9,9 @@ import (
 	mdns "github.com/miekg/dns"
 )
 
-// resolveOriginIPv4 bypasses managed WrapLink policies. The existing API
-// bearer authentication applies; this endpoint must not be exposed publicly.
+const originIPv4Path = "/api/v1/dns/origin-ipv4"
+
+// resolveOriginIPv4 bypasses managed WrapLink policies. Keep it on the private management API.
 func (h *Handler) resolveOriginIPv4(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

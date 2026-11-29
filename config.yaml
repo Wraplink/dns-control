@@ -18,6 +18,7 @@ dns:
   origin_agent_token: "${DNS_ORIGIN_AGENT_TOKEN}"
 
 api:
+  origin_ipv4_token: "${DNS_CONTROL_API_TOKEN}"
   listen: ${API_LISTEN}
 
 agent:

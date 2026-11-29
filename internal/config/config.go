@@ -31,7 +31,8 @@ type DNSConfig struct {
 }
 
 type APIConfig struct {
-	Listen string `yaml:"listen"`
+	Listen          string `yaml:"listen"`
+	OriginIPv4Token string `yaml:"origin_ipv4_token"`
 }
 
 type AgentConfig struct {

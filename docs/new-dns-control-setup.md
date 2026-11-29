@@ -94,6 +94,13 @@ Production deployments should implement certificate renewal and restrictive fire
 
 After upgrading Backend and Edge Agents, verify the Backend `network_agent_health` table contains fresh online agent heartbeats. Then add `WRAPLINK_BACKEND_AGENT_SNAPSHOT_ENABLED=true` to the DNS Control container environment (not only an unpassed host shell variable) and recreate DNS Control. Leave unset/false during initial deployment or rollback. Snapshot pages must share one revision; investigate synchronization errors before switching traffic. See [coordinated rollout](https://github.com/Wraplink/backend/blob/master/docs/agent-registry-rollout.md).
 
+## Backend Full Route authentication
+
+Set `DNS_CONTROL_API_TOKEN` to the same secret in Backend and DNS Control.
+DNS Control reads it as `api.origin_ipv4_token` and accepts it on
+`POST /api/v1/dns/origin-ipv4` only. Existing agent clients can continue
+using `agent.token` for that endpoint and other management endpoints.
+
 ## Optional Edge Agent origin resolver (experimental; do not enable until integration verified)
 
 DNS Control can delegate management origin lookups (including

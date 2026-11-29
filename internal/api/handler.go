@@ -20,17 +20,18 @@ import (
 )
 
 type Handler struct {
-	domains       *domain.Store
-	allocations   *allocation.Store
-	agents        *agentregistry.Store
-	entitlements  *entitlement.Store
-	token         string
-	resolver      *dns.Resolver
-	syncStatus    *DomainSyncStatus
-	backendRoutes *backendregistry.Client
-	router        http.Handler
-	reportMu      sync.Mutex
-	reported      map[string]backendregistry.RouteActivation
+	domains         *domain.Store
+	allocations     *allocation.Store
+	agents          *agentregistry.Store
+	entitlements    *entitlement.Store
+	token           string
+	originIPv4Token string
+	resolver        *dns.Resolver
+	syncStatus      *DomainSyncStatus
+	backendRoutes   *backendregistry.Client
+	router          http.Handler
+	reportMu        sync.Mutex
+	reported        map[string]backendregistry.RouteActivation
 }
 
 func NewHandler(
@@ -48,8 +49,9 @@ func NewHandlerWithSyncStatus(domains *domain.Store, allocations *allocation.Sto
 	return newHandler(domains, allocations, agents, entitlements, token, status, resolvers...).authHandler()
 }
 
-func NewHandlerWithRouteReporter(ctx context.Context, domains *domain.Store, allocations *allocation.Store, agents *agentregistry.Store, entitlements *entitlement.Store, token string, status *DomainSyncStatus, reporter *backendregistry.Client, resolvers ...*dns.Resolver) http.Handler {
+func NewHandlerWithRouteReporter(ctx context.Context, domains *domain.Store, allocations *allocation.Store, agents *agentregistry.Store, entitlements *entitlement.Store, token, originIPv4Token string, status *DomainSyncStatus, reporter *backendregistry.Client, resolvers ...*dns.Resolver) http.Handler {
 	handler := newHandler(domains, allocations, agents, entitlements, token, status, resolvers...)
+	handler.originIPv4Token = originIPv4Token
 	handler.SetRouteReporter(reporter)
 	go handler.RunRouteReporter(ctx, 10*time.Second)
 	return handler.authHandler()
@@ -71,7 +73,7 @@ func newHandler(domains *domain.Store, allocations *allocation.Store, agents *ag
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/dns/resolve", h.resolveDNS)
-	mux.HandleFunc("/api/v1/dns/origin-ipv4", h.resolveOriginIPv4)
+	mux.HandleFunc(originIPv4Path, h.resolveOriginIPv4)
 	mux.HandleFunc("/api/v1/dns/resolve-records", h.resolveRecords)
 	mux.HandleFunc("/api/v1/agent/register", h.register)
 	mux.HandleFunc("/api/v1/agent/poll", h.poll)
@@ -164,13 +166,15 @@ func (h *Handler) authHandler() http.Handler { return h.auth(h.router) }
 
 func (h *Handler) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if h.token != "" {
-			auth := r.Header.Get("Authorization")
-			expected := "Bearer " + h.token
-			if auth != expected {
-				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-				return
-			}
+		auth := r.Header.Get("Authorization")
+		if r.URL.Path == originIPv4Path && h.originIPv4Token != "" && auth == "Bearer "+h.originIPv4Token {
+			next.ServeHTTP(w, r)
+			return
+		}
+		requiresToken := h.token != "" || (r.URL.Path == originIPv4Path && h.originIPv4Token != "")
+		if requiresToken && (h.token == "" || auth != "Bearer "+h.token) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+			return
 		}
 		next.ServeHTTP(w, r)
 	})

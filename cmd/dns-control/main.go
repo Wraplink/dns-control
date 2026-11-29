@@ -172,6 +172,7 @@ func main() {
 		agentStore,
 		entitlementStore,
 		cfg.Agent.Token,
+		cfg.API.OriginIPv4Token,
 		syncStatus,
 		routeReporter,
 		resolver,
