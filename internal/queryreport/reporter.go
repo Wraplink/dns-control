@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +23,7 @@ type Event struct {
 	EventID        string    `json:"event_id"`
 	ObservedAt     time.Time `json:"observed_at"`
 	Domain         string    `json:"domain"`
+	SourceIP       string    `json:"source_ip,omitempty"`
 	QType          string    `json:"qtype"`
 	RCode          string    `json:"rcode"`
 	ResolutionMode string    `json:"resolution_mode"`
@@ -363,6 +366,7 @@ func (w *writer) WriteMsg(m *mdns.Msg) error {
 
 func (h Handler) ServeDNS(w mdns.ResponseWriter, req *mdns.Msg) {
 	start := time.Now()
+	sourceIP := peerIP(w.RemoteAddr())
 	wrapped := &writer{ResponseWriter: w, rcode: mdns.RcodeServerFailure}
 	h.Next.ServeDNS(wrapped, req)
 	if req == nil || len(req.Question) == 0 {
@@ -395,9 +399,25 @@ func (h Handler) ServeDNS(w mdns.ResponseWriter, req *mdns.Msg) {
 		EventID:        uuid.NewString(),
 		ObservedAt:     start.UTC(),
 		Domain:         domain,
+		SourceIP:       sourceIP,
 		QType:          qtype,
 		RCode:          rcode,
 		ResolutionMode: wrapped.mode,
 		DurationMS:     int(elapsed),
 	})
+}
+
+func peerIP(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		host = addr.String()
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return ""
+	}
+	return ip.WithZone("").Unmap().String()
 }

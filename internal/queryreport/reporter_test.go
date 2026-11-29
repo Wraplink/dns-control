@@ -70,11 +70,12 @@ func TestQueueOverflowDoesNotBlock(t *testing.T) {
 }
 
 type responseWriter struct {
-	msg *mdns.Msg
+	msg  *mdns.Msg
+	peer net.Addr
 }
 
 func (w *responseWriter) LocalAddr() net.Addr  { return &net.UDPAddr{} }
-func (w *responseWriter) RemoteAddr() net.Addr { return &net.UDPAddr{} }
+func (w *responseWriter) RemoteAddr() net.Addr { return w.peer }
 func (w *responseWriter) WriteMsg(msg *mdns.Msg) error {
 	w.msg = msg
 	return nil
@@ -94,10 +95,10 @@ func TestHandlerCapturesRefused(t *testing.T) {
 	})}
 	req := new(mdns.Msg)
 	req.SetQuestion("Example.ORG.", mdns.TypeAAAA)
-	h.ServeDNS(&responseWriter{}, req)
+	h.ServeDNS(&responseWriter{peer: &net.UDPAddr{IP: net.ParseIP("192.0.2.10"), Port: 53000}}, req)
 	select {
 	case event := <-reporter.queue:
-		if event.Domain != "example.org" || event.QType != "AAAA" || event.RCode != "REFUSED" {
+		if event.SourceIP != "192.0.2.10" || event.Domain != "example.org" || event.QType != "AAAA" || event.RCode != "REFUSED" {
 			t.Fatalf("unexpected event: %+v", event)
 		}
 	default:
@@ -488,7 +489,7 @@ func TestDNSHandlerToBackendBatchIntegration(t *testing.T) {
 			return
 		}
 		eventFields := raw.Events[0]
-		for _, forbidden := range []string{"client_ip", "source_ip", "remote_addr"} {
+		for _, forbidden := range []string{"client_ip", "remote_addr"} {
 			if _, exists := eventFields[forbidden]; exists {
 				t.Errorf("unexpected client address field %q", forbidden)
 			}
@@ -530,14 +531,14 @@ func TestDNSHandlerToBackendBatchIntegration(t *testing.T) {
 	}
 	query := new(mdns.Msg)
 	query.SetQuestion("Managed.Example.", mdns.TypeA)
-	writer := &responseWriter{}
+	writer := &responseWriter{peer: &net.TCPAddr{IP: net.ParseIP("2001:db8::10"), Port: 53000}}
 	handler.ServeDNS(writer, query)
 	if writer.msg == nil || writer.msg.Rcode != mdns.RcodeSuccess {
 		t.Fatalf("DNS query failed: %+v", writer.msg)
 	}
 	select {
 	case event := <-received:
-		if event.EventID == "" || event.Domain != "managed.example" || event.QType != "A" || event.RCode != "NOERROR" || event.ResolutionMode != "route" || event.ObservedAt.IsZero() {
+		if event.EventID == "" || event.SourceIP != "2001:db8::10" || event.Domain != "managed.example" || event.QType != "A" || event.RCode != "NOERROR" || event.ResolutionMode != "route" || event.ObservedAt.IsZero() {
 			t.Fatalf("unexpected DNS query event: %+v", event)
 		}
 	case <-time.After(5 * time.Second):
