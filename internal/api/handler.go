@@ -120,7 +120,7 @@ func (h *Handler) SyncActiveRoutes(ctx context.Context) {
 		}
 	}
 	for domain, previous := range h.reported {
-		if active, ok := current[domain]; ok && active.AgentID == previous.AgentID && active.PublicIP == previous.PublicIP && active.Generation == previous.Generation {
+		if current[domain] == previous {
 			continue
 		}
 		previous.Active = false
@@ -135,7 +135,8 @@ func (h *Handler) SyncActiveRoutes(ctx context.Context) {
 		delete(h.reported, domain)
 	}
 	for domain, active := range current {
-		if _, waitingForWithdrawal := h.reported[domain]; waitingForWithdrawal {
+		// Refresh unchanged activations before the backend soft-state TTL expires.
+		if previous, ok := h.reported[domain]; ok && previous != active {
 			continue
 		}
 		if err := h.backendRoutes.ReportRouteActivation(ctx, active); err != nil {
