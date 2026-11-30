@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"slices"
 	"time"
 
 	mdns "github.com/miekg/dns"
@@ -110,6 +111,25 @@ func TestResolveRecordsMultipleAddresses(t *testing.T) {
 	if got.Answers[0].Type != "A" || got.Answers[0].TTL != 120 || got.Answers[1].Value != "192.0.2.11" || got.Answers[2].Type != "AAAA" || got.Answers[2].TTL != 180 {
 		t.Fatalf("unexpected records: %+v", got.Answers)
 	}
+	t.Run("origin returns all IPv4 addresses", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, originIPv4Path, strings.NewReader(`{"domain":"example.com"}`))
+		rec := httptest.NewRecorder()
+		h.resolveOriginIPv4(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d: %s", rec.Code, rec.Body.String())
+		}
+		var got struct {
+			DestinationIP  string   `json:"destination_ip"`
+			DestinationIPs []string `json:"destination_ips"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.DestinationIP != "192.0.2.10" || !slices.Equal(got.DestinationIPs, []string{"192.0.2.10", "192.0.2.11"}) {
+			t.Fatalf("unexpected origin response: %+v", got)
+		}
+	})
+
 }
 
 func TestResolveRecordsNXDOMAIN(t *testing.T) {

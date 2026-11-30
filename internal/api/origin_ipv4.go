@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"net"
 	"net/http"
 	"strings"
 
@@ -43,12 +42,24 @@ func (h *Handler) resolveOriginIPv4(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origin resolution failed", http.StatusBadGateway)
 		return
 	}
+	addresses := make([]string, 0, len(answer.Answer))
+	seen := make(map[string]bool)
 	for _, record := range answer.Answer {
 		if a, ok := record.(*mdns.A); ok && a.A.To4() != nil {
-			ip := net.IP(a.A.To4()).String()
-			writeJSON(w, http.StatusOK, map[string]string{"domain": domain, "destination_ip": ip})
-			return
+			ip := a.A.To4().String()
+			if !seen[ip] {
+				addresses = append(addresses, ip)
+				seen[ip] = true
+			}
 		}
 	}
-	http.Error(w, "no original IPv4 address", http.StatusBadGateway)
+	if len(addresses) == 0 {
+		http.Error(w, "no original IPv4 address", http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Domain         string   `json:"domain"`
+		DestinationIP  string   `json:"destination_ip"`
+		DestinationIPs []string `json:"destination_ips"`
+	}{domain, addresses[0], addresses})
 }
