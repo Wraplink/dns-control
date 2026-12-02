@@ -2,6 +2,7 @@ package allocation
 
 import (
 	"net"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -15,7 +16,8 @@ import (
 type Store struct {
 	mu sync.RWMutex
 
-	leases map[string]*Lease
+	leases   map[string]*Lease
+	routeIPs map[netip.Addr]struct{}
 
 	revision uint64
 
@@ -229,6 +231,9 @@ func (s *Store) ActivateWithGeneration(leaseID, agentID, address, sni, routeID s
 	if lease.Type == TypeRoute && lease.Generation > 0 && lease.Address != strings.TrimSpace(address) {
 		return false
 	}
+	if lease.Type == TypeSNI && s.isRouteIPLocked(address) {
+		return false
+	}
 	s.revision++
 	lease.State = StateActive
 	lease.Address = strings.TrimSpace(address)
@@ -275,7 +280,7 @@ func (s *Store) AddActiveReplica(domain, agentID, address string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	primary, ok := s.leases[domain]
-	if !ok || primary.Type != TypeSNI {
+	if !ok || primary.Type != TypeSNI || s.isRouteIPLocked(address) {
 		return false
 	}
 	for _, lease := range s.leases {
@@ -433,21 +438,39 @@ func (s *Store) resetToPendingLocked(lease *Lease) {
 	lease.Revision = s.revision
 }
 
+func (s *Store) isRouteIPLocked(address string) bool {
+	ip, err := netip.ParseAddr(strings.TrimSpace(address))
+	if err != nil {
+		return false
+	}
+	_, reserved := s.routeIPs[ip.Unmap()]
+	return reserved
+}
+
 // ReconcilePolicies removes leases for deleted or changed managed rules and
 // creates pending leases for newly introduced SNI/route policies.
 // Call only after a domain snapshot has passed validation.
 func (s *Store) ReconcilePolicies(rules []domain.Rule) {
 	desired := make(map[string]domain.Rule, len(rules))
+	routeIPs := make(map[netip.Addr]struct{})
 	for _, rule := range rules {
-		if rule.Mode == domain.ModeHijack || (rule.Mode == domain.ModeRoute && rule.Assignment != nil && rule.Assignment.AgentID != "" && rule.Assignment.Generation > 0 && net.ParseIP(rule.Assignment.PublicIP) != nil) {
+		if rule.Mode == domain.ModeHijack {
 			desired[normalize(rule.Domain)] = rule
+		}
+		if rule.Mode == domain.ModeRoute && rule.Assignment != nil && rule.Assignment.AgentID != "" && rule.Assignment.Generation > 0 {
+			if ip, err := netip.ParseAddr(rule.Assignment.PublicIP); err == nil && ip.Unmap().Is4() {
+				desired[normalize(rule.Domain)] = rule
+				// Reserve the IP before the edge activates the route.
+				routeIPs[ip.Unmap()] = struct{}{}
+			}
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.routeIPs = routeIPs
 	for name, lease := range s.leases {
 		rule, ok := desired[lease.Domain]
-		if !ok || (rule.Mode == domain.ModeHijack && lease.Type != TypeSNI) ||
+		if !ok || (rule.Mode == domain.ModeHijack && (lease.Type != TypeSNI || s.isRouteIPLocked(lease.Address))) ||
 			(rule.Mode == domain.ModeRoute && (lease.Type != TypeRoute ||
 				rule.Route == nil || lease.DestinationIP != rule.Route.DestinationIP ||
 				lease.Protocol != rule.Route.Protocol ||
