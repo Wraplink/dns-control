@@ -64,7 +64,7 @@ func (h *Handler) ServeDNS(
 
 	// A configured control plane is an allowlist: unauthorized clients must
 	// receive no recursive or managed DNS answers.
-	if h.entitlements != nil && !h.entitlements.Allowed(responseWriterIPv4(w)) && !(h.allowLoopbackQueries && isLoopbackDNSClient(w)) {
+	if h.entitlements != nil && !h.entitlements.Allowed(responseWriterIP(w)) && !(h.allowLoopbackQueries && isLoopbackDNSClient(w)) {
 		setResolutionMode(w, "refused")
 		resp := new(mdns.Msg)
 		resp.SetRcode(req, mdns.RcodeRefused)
@@ -83,7 +83,7 @@ func (h *Handler) ServeDNS(
 	}
 
 	if h.entitlements != nil && !(h.allowLoopbackQueries && isLoopbackDNSClient(w)) {
-		entitlement, allowed := h.entitlements.Get(responseWriterIPv4(w))
+		entitlement, allowed := h.entitlements.Get(responseWriterIP(w))
 		if !allowed {
 			setResolutionMode(w, "servfail")
 			h.serverFailure(w, req)
@@ -154,14 +154,19 @@ func (h *Handler) handleHijack(
 	req *mdns.Msg,
 	domainName string,
 ) {
-	if h.resolver != nil && h.resolver.originAgentURL != "" {
+	qtype := req.Question[0].Qtype
+	if h.resolver != nil && (h.resolver.originAgentURL != "" || qtype == mdns.TypeAAAA) {
+		if qtype == mdns.TypeAAAA && h.resolver.originAgentURL == "" && h.allocations == nil {
+			h.writeAddressResponse(w, req, nil)
+			return
+		}
 		resp, err := h.resolver.Resolve(req)
 		if err != nil {
 			log.Printf("dns: agent resolution failed for %q: %v", domainName, err)
 			h.serverFailure(w, req)
 			return
 		}
-		if req.Question[0].Qtype == mdns.TypeA && resp.Rcode == mdns.RcodeSuccess {
+		if (qtype == mdns.TypeA || qtype == mdns.TypeAAAA) && resp.Rcode == mdns.RcodeSuccess {
 			if !h.rewriteHijackAnswer(w, req, resp, domainName) {
 				return
 			}
@@ -173,7 +178,7 @@ func (h *Handler) handleHijack(
 	if req.Question[0].Qtype != mdns.TypeA {
 		// SNI routes only via the synthesized IPv4 address. HTTPS records
 		// can advertise alternate targets or address hints that bypass it.
-		if req.Question[0].Qtype == mdns.TypeAAAA || req.Question[0].Qtype == mdns.TypeHTTPS {
+		if qtype == mdns.TypeAAAA || qtype == mdns.TypeHTTPS || qtype == mdns.TypeSVCB || qtype == mdns.TypeANY {
 			resp := new(mdns.Msg)
 			resp.SetReply(req)
 			_ = w.WriteMsg(resp)
@@ -184,7 +189,7 @@ func (h *Handler) handleHijack(
 		return
 	}
 
-	ip := h.hijackIP(domainName)
+	ip := h.hijackIP(domainName, qtype)
 	if ip == nil {
 		h.serverFailure(w, req)
 		return
@@ -192,21 +197,30 @@ func (h *Handler) handleHijack(
 	h.writeAddressResponse(w, req, ip)
 }
 
-func (h *Handler) hijackIP(domainName string) net.IP {
+func (h *Handler) hijackIP(domainName string, qtype uint16) net.IP {
+	if h.allocations == nil {
+		return nil
+	}
+	addressFor := func(lease allocation.Lease) net.IP {
+		if qtype == mdns.TypeAAAA && lease.AddressIPv6 != "" {
+			return net.ParseIP(lease.AddressIPv6)
+		}
+		return net.ParseIP(lease.Address)
+	}
 	selected, ok := h.allocations.NextCandidate(domainName, func(lease allocation.Lease) bool {
-		ip := net.ParseIP(lease.Address)
+		ip := addressFor(lease)
 		return lease.Type == allocation.TypeSNI && h.healthyAgent(lease.AgentID, lease.Type) &&
-			ip != nil && ip.To4() != nil
+			ip != nil && (ip.To4() != nil) == (qtype == mdns.TypeA)
 	})
 	if !ok {
 		log.Printf("dns: no healthy SNI allocation for %q", domainName)
 		return nil
 	}
-	return net.ParseIP(selected.Address).To4()
+	return addressFor(*selected)
 }
 
 func (h *Handler) rewriteHijackAnswer(w mdns.ResponseWriter, req, resp *mdns.Msg, domainName string) bool {
-	// Retain the CNAME chain and replace the terminal IPv4 RRset.
+	// Retain the CNAME chain and replace the terminal address RRset.
 	aliases := make(map[string]string)
 	for _, rr := range resp.Answer {
 		if alias, ok := rr.(*mdns.CNAME); ok {
@@ -222,33 +236,40 @@ func (h *Handler) rewriteHijackAnswer(w mdns.ResponseWriter, req, resp *mdns.Msg
 		owner = target
 	}
 
-	var replacement *mdns.A
+	qtype := req.Question[0].Qtype
+	rewritten := false
 	answer := resp.Answer[:0]
 	for _, rr := range resp.Answer {
-		if mdns.CanonicalName(rr.Header().Name) == owner {
-			switch record := rr.(type) {
-			case *mdns.A:
-				if replacement == nil {
-					ip := h.hijackIP(domainName)
-					if ip == nil {
-						h.serverFailure(w, req)
-						return false
-					}
-					replacement = &mdns.A{Hdr: record.Hdr, A: ip}
-					replacement.Hdr.Ttl = min(record.Hdr.Ttl, h.ttl)
-					answer = append(answer, replacement)
-				}
-				continue
-			}
+		header := rr.Header()
+		if header.Rrtype != qtype || mdns.CanonicalName(header.Name) != owner {
+			answer = append(answer, rr)
+			continue
 		}
-		answer = append(answer, rr)
+		if rewritten {
+			continue
+		}
+		rewritten = true
+		ip := h.hijackIP(domainName, qtype)
+		if ip == nil {
+			if qtype == mdns.TypeA {
+				h.serverFailure(w, req)
+				return false
+			}
+			continue
+		}
+		hdr := *header
+		hdr.Ttl = min(hdr.Ttl, h.ttl)
+		if qtype == mdns.TypeAAAA {
+			answer = append(answer, &mdns.AAAA{Hdr: hdr, AAAA: ip.To16()})
+		} else {
+			answer = append(answer, &mdns.A{Hdr: hdr, A: ip.To4()})
+		}
 	}
-	if replacement != nil {
+	if rewritten {
 		resp.AuthenticatedData = false
-		// The upstream signature no longer authenticates the replaced RRset.
 		answer = slices.DeleteFunc(answer, func(rr mdns.RR) bool {
 			sig, ok := rr.(*mdns.RRSIG)
-			return ok && sig.TypeCovered == mdns.TypeA && mdns.CanonicalName(sig.Hdr.Name) == owner
+			return ok && sig.TypeCovered == qtype && mdns.CanonicalName(sig.Hdr.Name) == owner
 		})
 	}
 	resp.Answer = answer
@@ -260,37 +281,39 @@ func (h *Handler) handleRoute(
 	req *mdns.Msg,
 	domainName string,
 ) {
-	if req.Question[0].Qtype != mdns.TypeA {
-		// A Full Route policy must never leak the original upstream address,
-		// including through AAAA or other address-bearing DNS responses.
-		// IPv6 is not provisioned by the current IPv4-only route allocator.
+	qtype := req.Question[0].Qtype
+	if h.allocations == nil || (qtype != mdns.TypeA && qtype != mdns.TypeAAAA) {
 		h.serverFailure(w, req)
 		return
 	}
 
-	allocation, ok := h.allocations.Get(domainName)
+	lease, ok := h.allocations.Get(domainName)
 	if !ok {
 		log.Printf("dns: no ROUTE allocation for %q", domainName)
 		h.serverFailure(w, req)
 		return
 	}
 
-	if !h.healthyAgent(allocation.AgentID, allocation.Type) {
+	if lease.Type != allocation.TypeRoute || !h.healthyAgent(lease.AgentID, lease.Type) {
 		h.serverFailure(w, req)
 		return
 	}
-	ip := net.ParseIP(allocation.Address)
-	if ip == nil || ip.To4() == nil {
+	ip := net.ParseIP(lease.Address)
+	if ip == nil {
 		log.Printf(
 			"dns: invalid ROUTE address domain=%q address=%q",
 			domainName,
-			allocation.Address,
+			lease.Address,
 		)
 		h.serverFailure(w, req)
 		return
 	}
 
-	h.writeAddressResponse(w, req, ip.To4())
+	if (ip.To4() != nil) != (qtype == mdns.TypeA) {
+		h.writeAddressResponse(w, req, nil)
+		return
+	}
+	h.writeAddressResponse(w, req, ip)
 }
 
 func (h *Handler) writeAddressResponse(
@@ -298,18 +321,20 @@ func (h *Handler) writeAddressResponse(
 	req *mdns.Msg,
 	ip net.IP,
 ) {
+	h.writeAddressResponseTTL(w, req, ip, h.ttl)
+}
+
+func (h *Handler) writeAddressResponseTTL(w mdns.ResponseWriter, req *mdns.Msg, ip net.IP, ttl uint32) {
 	resp := new(mdns.Msg)
 	resp.SetReply(req)
-	resp.Answer = []mdns.RR{
-		&mdns.A{
-			Hdr: mdns.RR_Header{
-				Name:   req.Question[0].Name,
-				Rrtype: mdns.TypeA,
-				Class:  mdns.ClassINET,
-				Ttl:    h.ttl,
-			},
-			A: ip,
-		},
+	q := req.Question[0]
+	header := mdns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: mdns.ClassINET, Ttl: ttl}
+	if ip != nil {
+		if q.Qtype == mdns.TypeAAAA {
+			resp.Answer = []mdns.RR{&mdns.AAAA{Hdr: header, AAAA: ip.To16()}}
+		} else {
+			resp.Answer = []mdns.RR{&mdns.A{Hdr: header, A: ip.To4()}}
+		}
 	}
 
 	if err := w.WriteMsg(resp); err != nil {
@@ -333,23 +358,23 @@ func (h *Handler) serverFailure(
 	}
 }
 
-func responseWriterIPv4(w mdns.ResponseWriter) net.IP {
+func responseWriterIP(w mdns.ResponseWriter) net.IP {
 	if w == nil || w.RemoteAddr() == nil {
 		return nil
 	}
 
 	switch addr := w.RemoteAddr().(type) {
 	case *net.UDPAddr:
-		return addr.IP.To4()
+		return addr.IP
 	case *net.TCPAddr:
-		return addr.IP.To4()
+		return addr.IP
 	}
 
 	host, _, err := net.SplitHostPort(w.RemoteAddr().String())
 	if err != nil {
-		return net.ParseIP(w.RemoteAddr().String()).To4()
+		return net.ParseIP(w.RemoteAddr().String())
 	}
-	return net.ParseIP(host).To4()
+	return net.ParseIP(host)
 }
 
 func ipString(ip net.IP) string {
@@ -380,15 +405,7 @@ func (h *Handler) handleSpecificIP(w mdns.ResponseWriter, req *mdns.Msg, address
 		}
 	case mdns.TypeAAAA:
 		if ip.To4() == nil {
-			resp := new(mdns.Msg)
-			resp.SetReply(req)
-			resp.Answer = []mdns.RR{&mdns.AAAA{Hdr: mdns.RR_Header{
-				Name:   q.Name,
-				Rrtype: mdns.TypeAAAA,
-				Class:  mdns.ClassINET,
-				Ttl:    h.ttl,
-			}, AAAA: ip.To16()}}
-			_ = w.WriteMsg(resp)
+			h.writeAddressResponse(w, req, ip)
 			return
 		}
 	default:

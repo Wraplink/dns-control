@@ -213,7 +213,7 @@ func (s *Store) Activate(leaseID, agentID, address, sni, routeID string) bool {
 	return s.ActivateWithGeneration(leaseID, agentID, address, sni, routeID, 0)
 }
 
-func (s *Store) ActivateWithGeneration(leaseID, agentID, address, sni, routeID string, generation int64) bool {
+func (s *Store) ActivateWithGeneration(leaseID, agentID, address, sni, routeID string, generation int64, extraIPv6 ...string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -234,7 +234,16 @@ func (s *Store) ActivateWithGeneration(leaseID, agentID, address, sni, routeID s
 	if lease.Type == TypeSNI && s.isRouteIPLocked(address) {
 		return false
 	}
+	var ipv6 string
+	if len(extraIPv6) > 0 && extraIPv6[0] != "" {
+		ip := net.ParseIP(extraIPv6[0])
+		if lease.Type != TypeSNI || ip == nil || ip.To4() != nil || s.isRouteIPLocked(ip.String()) {
+			return false
+		}
+		ipv6 = ip.String()
+	}
 	s.revision++
+	lease.AddressIPv6 = ipv6
 	lease.State = StateActive
 	lease.Address = strings.TrimSpace(address)
 	lease.SNI = strings.TrimSpace(sni)
@@ -274,7 +283,7 @@ func (s *Store) AddActiveReplica(domain, agentID, address string) bool {
 	domain = normalize(domain)
 	agentID = strings.TrimSpace(agentID)
 	ip := net.ParseIP(strings.TrimSpace(address))
-	if agentID == "" || ip == nil || ip.To4() == nil {
+	if agentID == "" || ip == nil {
 		return false
 	}
 	s.mu.Lock()
@@ -292,7 +301,7 @@ func (s *Store) AddActiveReplica(domain, agentID, address string) bool {
 	key := domain + "#replica#" + agentID
 	s.leases[key] = &Lease{
 		ID: uuid.NewString(), Domain: domain, Type: TypeSNI,
-		State: StateActive, AgentID: agentID, Address: ip.To4().String(),
+		State: StateActive, AgentID: agentID, Address: ip.String(),
 		Revision: s.revision, ExpiresAt: time.Now().UTC().Add(s.leaseDuration),
 	}
 	return true
@@ -431,6 +440,7 @@ func (s *Store) resetToPendingLocked(lease *Lease) {
 	if lease.Type != TypeRoute || lease.Generation == 0 {
 		lease.AgentID = ""
 		lease.Address = ""
+		lease.AddressIPv6 = ""
 	}
 	lease.SNI = ""
 	lease.RouteID = ""
@@ -458,7 +468,7 @@ func (s *Store) ReconcilePolicies(rules []domain.Rule) {
 			desired[normalize(rule.Domain)] = rule
 		}
 		if rule.Mode == domain.ModeRoute && rule.Assignment != nil && rule.Assignment.AgentID != "" && rule.Assignment.Generation > 0 {
-			if ip, err := netip.ParseAddr(rule.Assignment.PublicIP); err == nil && ip.Unmap().Is4() {
+			if ip, err := netip.ParseAddr(rule.Assignment.PublicIP); err == nil {
 				desired[normalize(rule.Domain)] = rule
 				// Reserve the IP before the edge activates the route.
 				routeIPs[ip.Unmap()] = struct{}{}
@@ -470,7 +480,7 @@ func (s *Store) ReconcilePolicies(rules []domain.Rule) {
 	s.routeIPs = routeIPs
 	for name, lease := range s.leases {
 		rule, ok := desired[lease.Domain]
-		if !ok || (rule.Mode == domain.ModeHijack && (lease.Type != TypeSNI || s.isRouteIPLocked(lease.Address))) ||
+		if !ok || (rule.Mode == domain.ModeHijack && (lease.Type != TypeSNI || (s.isRouteIPLocked(lease.Address) || s.isRouteIPLocked(lease.AddressIPv6)))) ||
 			(rule.Mode == domain.ModeRoute && (lease.Type != TypeRoute ||
 				rule.Route == nil || lease.DestinationIP != rule.Route.DestinationIP ||
 				lease.Protocol != rule.Route.Protocol ||

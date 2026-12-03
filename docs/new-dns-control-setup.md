@@ -5,7 +5,7 @@ This guide is for a **new standalone DNS Control host**. The central platform al
 ## 1. Prerequisites
 
 - Debian 13, Docker Engine, Docker Compose plugin, Git.
-- Public DNS IPv4 assigned/forwarded to this host; inbound UDP **and** TCP port 53.
+- Public DNS IPv4 or IPv6 assigned/forwarded to this host; inbound UDP **and** TCP port 53.
 - Outbound DNS to upstream resolvers and HTTPS to the central Backend.
 - Unique DNS node ID and region; Backend network control sync key; DNS Control agent token.
 - Central Backend HTTPS URL accessible from this node, with its egress IPv4 permitted by the central API allowlist. The current central `api.wraplink.ir` vhost may allow **only** Edge Agent IPs; extend its allowlist explicitly for the DNS node before deploying.
@@ -29,7 +29,7 @@ WRAPLINK_BACKEND_URL=https://api.wraplink.ir
 NETWORK_CONTROL_SYNC_KEY=<secret>
 NODE_ID=dns-fra-02
 NODE_REGION=eu-central
-NODE_PUBLIC_IP=<public-DNS-IPv4>
+NODE_PUBLIC_IP=<public-DNS-IP>
 ```
 
 `DNS_UPSTREAM` is inserted into YAML as a comma-separated list (`upstream: [${DNS_UPSTREAM}]`); keep valid `IP:53` entries. The Go config loader expands environment variables before YAML parsing. Ensure the environment is actually passed to the container, not merely present in a host `.env` file.
@@ -98,15 +98,13 @@ After upgrading Backend and Edge Agents, verify the Backend `network_agent_healt
 
 Set `DNS_CONTROL_API_TOKEN` to the same secret in Backend and DNS Control.
 DNS Control reads it as `api.origin_ipv4_token` and accepts it on
-`POST /api/v1/dns/origin-ipv4` only. Existing agent clients can continue
-using `agent.token` for that endpoint and other management endpoints.
+`POST /api/v1/dns/origin-ipv4` and `POST /api/v1/dns/origin-ipv6`. Existing agent clients can continue using `agent.token` for both endpoints and other management endpoints.
 
 ## Optional Edge Agent origin resolver (experimental; do not enable until integration verified)
 
 DNS Control can delegate management origin lookups (including
-`POST /api/v1/dns/origin-ipv4` and `POST /api/v1/dns/resolve`) to a
-**statically configured** Edge Agent. Normal client DNS resolution and
-managed DNS answers remain unchanged. This option is disabled by default.
+`POST /api/v1/dns/origin-ipv4`, `POST /api/v1/dns/origin-ipv6`, and `POST /api/v1/dns/resolve`) to a
+**statically configured** Edge Agent. The configured origin resolver supplies the AAAA lookup for SNI hijack. The option is disabled by default.
 
 ### 1. Configure the agent and secure transport
 
@@ -174,3 +172,9 @@ and [platform environment reference](https://github.com/Wraplink/platform/blob/m
 
 **Release gate:** merge and deploy compatible DNS Control and Edge Agent
 versions only after both CI suites and authenticated end-to-end tests pass.
+
+## IPv6 DNS service
+
+Bind DNS to a dual-stack listener such as `[::]:53` on Linux and allow inbound TCP and UDP port 53 over IPv6. Add reachable resolver IPs to `node.public_dns` so clients can see them on the connection page. Verify the advertised IPv6 resolver from an entitled IPv6 client. DNS ingress and the web/API reverse proxy must preserve the client source address for entitlement checks. When publishing container ports, verify native IPv6 connectivity and source preservation before advertising the resolver.
+
+For SNI hijack, a managed AAAA query receives the healthy edge agent's IPv6 address when independent origin DNS returns an AAAA record. Full Route publishes the address family of the acknowledged assignment. Managed address answers use the edge address.

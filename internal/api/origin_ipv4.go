@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"strings"
 
@@ -9,9 +10,18 @@ import (
 )
 
 const originIPv4Path = "/api/v1/dns/origin-ipv4"
+const originIPv6Path = "/api/v1/dns/origin-ipv6"
 
 // resolveOriginIPv4 bypasses managed WrapLink policies. Keep it on the private management API.
 func (h *Handler) resolveOriginIPv4(w http.ResponseWriter, r *http.Request) {
+	h.resolveOriginAddresses(w, r, mdns.TypeA)
+}
+
+func (h *Handler) resolveOriginIPv6(w http.ResponseWriter, r *http.Request) {
+	h.resolveOriginAddresses(w, r, mdns.TypeAAAA)
+}
+
+func (h *Handler) resolveOriginAddresses(w http.ResponseWriter, r *http.Request, qtype uint16) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -36,7 +46,7 @@ func (h *Handler) resolveOriginIPv4(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := new(mdns.Msg)
-	msg.SetQuestion(mdns.Fqdn(domain), mdns.TypeA)
+	msg.SetQuestion(mdns.Fqdn(domain), qtype)
 	answer, err := h.resolver.ResolveOrigin(r.Context(), msg)
 	if err != nil || answer == nil || answer.Rcode != mdns.RcodeSuccess {
 		http.Error(w, "origin resolution failed", http.StatusBadGateway)
@@ -45,8 +55,19 @@ func (h *Handler) resolveOriginIPv4(w http.ResponseWriter, r *http.Request) {
 	addresses := make([]string, 0, len(answer.Answer))
 	seen := make(map[string]bool)
 	for _, record := range answer.Answer {
-		if a, ok := record.(*mdns.A); ok && a.A.To4() != nil {
-			ip := a.A.To4().String()
+		var address net.IP
+		switch rr := record.(type) {
+		case *mdns.A:
+			if qtype == mdns.TypeA {
+				address = rr.A.To4()
+			}
+		case *mdns.AAAA:
+			if qtype == mdns.TypeAAAA && rr.AAAA.To4() == nil {
+				address = rr.AAAA.To16()
+			}
+		}
+		if address != nil {
+			ip := address.String()
 			if !seen[ip] {
 				addresses = append(addresses, ip)
 				seen[ip] = true
@@ -54,7 +75,7 @@ func (h *Handler) resolveOriginIPv4(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(addresses) == 0 {
-		http.Error(w, "no original IPv4 address", http.StatusBadGateway)
+		http.Error(w, "no original address", http.StatusBadGateway)
 		return
 	}
 	writeJSON(w, http.StatusOK, struct {

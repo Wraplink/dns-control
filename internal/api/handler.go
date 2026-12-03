@@ -74,6 +74,7 @@ func newHandler(domains *domain.Store, allocations *allocation.Store, agents *ag
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/dns/resolve", h.resolveDNS)
 	mux.HandleFunc(originIPv4Path, h.resolveOriginIPv4)
+	mux.HandleFunc(originIPv6Path, h.resolveOriginIPv6)
 	mux.HandleFunc("/api/v1/dns/resolve-records", h.resolveRecords)
 	mux.HandleFunc("/api/v1/agent/register", h.register)
 	mux.HandleFunc("/api/v1/agent/poll", h.poll)
@@ -168,11 +169,12 @@ func (h *Handler) authHandler() http.Handler { return h.auth(h.router) }
 func (h *Handler) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
-		if r.URL.Path == originIPv4Path && h.originIPv4Token != "" && auth == "Bearer "+h.originIPv4Token {
+		originPath := r.URL.Path == originIPv4Path || r.URL.Path == originIPv6Path
+		if originPath && h.originIPv4Token != "" && auth == "Bearer "+h.originIPv4Token {
 			next.ServeHTTP(w, r)
 			return
 		}
-		requiresToken := h.token != "" || (r.URL.Path == originIPv4Path && h.originIPv4Token != "")
+		requiresToken := h.token != "" || (originPath && h.originIPv4Token != "")
 		if requiresToken && (h.token == "" || auth != "Bearer "+h.token) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 			return
@@ -351,7 +353,7 @@ func (h *Handler) report(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ok := h.allocations.ActivateWithGeneration(req.LeaseID, req.AgentID, req.Address, req.SNI, req.RouteID, req.Generation)
+	ok := h.allocations.ActivateWithGeneration(req.LeaseID, req.AgentID, req.Address, req.SNI, req.RouteID, req.Generation, req.AddressIPv6)
 	if !ok {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "lease activation rejected"})
 		return

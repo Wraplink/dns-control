@@ -27,8 +27,9 @@ type Lease struct {
 	State  State  `json:"state"`
 
 	// Edge ownership
-	AgentID string `json:"agent_id,omitempty"`
-	Address string `json:"address,omitempty"`
+	AgentID     string `json:"agent_id,omitempty"`
+	AddressIPv6 string `json:"address_ipv6,omitempty"`
+	Address     string `json:"address,omitempty"`
 
 	// SNI dataplane
 	SNI string `json:"sni,omitempty"`

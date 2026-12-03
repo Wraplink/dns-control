@@ -19,6 +19,8 @@ func TestOriginIPv4TokenScope(t *testing.T) {
 	}{
 		{"backend reaches origin handler", originIPv4Path, "backend-secret", http.StatusServiceUnavailable},
 		{"agent still reaches origin handler", originIPv4Path, "agent-secret", http.StatusServiceUnavailable},
+		{"backend reaches IPv6 origin handler", originIPv6Path, "backend-secret", http.StatusServiceUnavailable},
+		{"wrong token rejected for IPv6", originIPv6Path, "other-secret", http.StatusUnauthorized},
 		{"wrong token rejected", originIPv4Path, "other-secret", http.StatusUnauthorized},
 		{"missing token rejected", originIPv4Path, "", http.StatusUnauthorized},
 		{"backend cannot register agents", "/api/v1/agent/register", "backend-secret", http.StatusUnauthorized},

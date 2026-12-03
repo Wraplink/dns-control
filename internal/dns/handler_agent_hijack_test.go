@@ -61,20 +61,20 @@ func TestHijackUsesAgentReply(t *testing.T) {
 	allocations := allocation.NewStore()
 	allocations.EnsurePending("gaming.example", allocation.TypeSNI)
 	leases := allocations.Poll("edge", 1, 0)
-	if len(leases) != 1 || !allocations.Activate(leases[0].ID, "edge", "198.51.100.10", "gaming.example", "") {
+	if len(leases) != 1 || !allocations.ActivateWithGeneration(leases[0].ID, "edge", "198.51.100.10", "gaming.example", "", 0, "2001:db8::10") {
 		t.Fatal("could not activate SNI lease")
 	}
 	agents := agentregistry.NewStore()
 	agents.Upsert("edge", "test", agentregistry.Capacity{SNI: 1})
 	handler := NewHandler(resolver, rules, allocations, nil, 30, agents)
-	for _, record := range []mdns.RR{makeRecord("origin.example. 30 IN A 198.51.100.10"), ipv6, https} {
+	for _, record := range []mdns.RR{makeRecord("origin.example. 30 IN A 198.51.100.10"), makeRecord("origin.example. 30 IN AAAA 2001:db8::10"), https} {
 		qtype := record.Header().Rrtype
 		query := new(mdns.Msg).SetQuestion("gaming.example.", qtype)
 		writer := &memoryDNSWriter{clientIP: net.IPv4(127, 0, 0, 1)}
 		handler.ServeDNS(writer, query)
 		reply := writer.response
 		if reply == nil || reply.Rcode != mdns.RcodeSuccess || !reply.RecursionAvailable ||
-			reply.AuthenticatedData != (qtype != mdns.TypeA) || len(reply.Answer) != 2 ||
+			reply.AuthenticatedData != (qtype == mdns.TypeHTTPS) || len(reply.Answer) != 2 ||
 			reply.Answer[0].String() != alias.String() || reply.Answer[1].String() != record.String() ||
 			len(reply.Ns) != 1 || reply.Ns[0].String() != authority.String() ||
 			len(reply.Extra) != 1 || reply.Extra[0].String() != glue.String() {

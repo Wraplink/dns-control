@@ -56,7 +56,7 @@ func (s *Store) Replace(snapshot Snapshot) {
 	conflicted := make(map[string]bool)
 
 	for _, item := range snapshot.Entitlements {
-		ip := canonicalIPv4(item.ClientIP)
+		ip := canonicalIP(item.ClientIP)
 		if ip == "" || !item.ExpiresAt.After(now) || !usableBandwidth(item) {
 			continue
 		}
@@ -93,7 +93,7 @@ func (s *Store) Allowed(ip net.IP) bool {
 		return false
 	}
 
-	key := canonicalIPv4(ip.String())
+	key := canonicalIP(ip.String())
 	if key == "" {
 		return false
 	}
@@ -120,7 +120,7 @@ func (s *Store) Get(ip net.IP) (Item, bool) {
 		return Item{}, false
 	}
 
-	key := canonicalIPv4(ip.String())
+	key := canonicalIP(ip.String())
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	item, ok := s.byIP[key]
@@ -205,12 +205,12 @@ func sameAccessSet(a, b map[string]Item) bool {
 	return true
 }
 
-func canonicalIPv4(value string) string {
+func canonicalIP(value string) string {
 	ip := net.ParseIP(value)
-	if ip == nil || ip.To4() == nil {
+	if ip == nil {
 		return ""
 	}
-	return ip.To4().String()
+	return ip.String()
 }
 
 // InspectAccess returns a snapshot of effective, currently authorized client IPs.

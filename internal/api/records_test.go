@@ -129,6 +129,24 @@ func TestResolveRecordsMultipleAddresses(t *testing.T) {
 			t.Fatalf("unexpected origin response: %+v", got)
 		}
 	})
+	t.Run("origin returns IPv6 addresses", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, originIPv6Path, strings.NewReader(`{"domain":"example.com"}`))
+		rec := httptest.NewRecorder()
+		h.resolveOriginIPv6(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d: %s", rec.Code, rec.Body.String())
+		}
+		var result struct {
+			DestinationIP  string   `json:"destination_ip"`
+			DestinationIPs []string `json:"destination_ips"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.DestinationIP != "2001:db8::10" || !slices.Equal(result.DestinationIPs, []string{"2001:db8::10"}) {
+			t.Fatalf("unexpected IPv6 origin response: %+v", result)
+		}
+	})
 
 }
 
