@@ -62,8 +62,8 @@ func (r Rule) Validate() error {
 	}
 
 	for _, mode := range r.ConnectionModes {
-		if mode != "gaming" && mode != "streaming" {
-			return fmt.Errorf("invalid connection_mode %q for domain %q (use gaming or streaming)", mode, r.Domain)
+		if mode != "smart" && mode != "gaming" && mode != "streaming" {
+			return fmt.Errorf("invalid connection_mode %q for domain %q (use smart, gaming, or streaming)", mode, r.Domain)
 		}
 	}
 
@@ -138,8 +138,8 @@ func (r Rule) Validate() error {
 }
 
 // AppliesTo reports whether a managed rule should affect the requesting user.
-// Smart preserves all legacy rules. Unscoped rules apply to all modes.
-// Mode-specific rules apply only to their selected gaming/streaming audience.
+// Smart applies all rules. Unscoped rules apply to all modes.
+// A rule tagged only smart is excluded from Gaming and Streaming.
 func (r Rule) AppliesTo(connectionMode string) bool {
 	if connectionMode == "" {
 		connectionMode = "smart" // backward compatible snapshots

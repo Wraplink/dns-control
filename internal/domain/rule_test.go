@@ -128,6 +128,21 @@ func TestConnectionModeMatching(t *testing.T) {
 	}
 }
 
+func TestSmartOnlyPolicyLoadsAndMatches(t *testing.T) {
+	store, err := NewStore([]Rule{{
+		Domain:          "example.com",
+		Mode:            ModeBlock,
+		ConnectionModes: []string{"smart"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, ok := store.Match("example.com")
+	if !ok || !rule.AppliesTo("smart") || rule.AppliesTo("gaming") || rule.AppliesTo("streaming") {
+		t.Fatalf("unexpected Smart-only policy: %+v, matched=%t", rule, ok)
+	}
+}
+
 func TestConnectionModeRejectsUnsupportedSelector(t *testing.T) {
 	rule := Rule{
 		Domain:          "example.com",
