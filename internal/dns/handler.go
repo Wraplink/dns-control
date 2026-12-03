@@ -131,6 +131,14 @@ func (h *Handler) handleNormal(
 		return
 	}
 
+	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
+		limit := mdns.MinMsgSize
+		if opt := req.IsEdns0(); opt != nil {
+			limit = int(opt.UDPSize())
+		}
+		resp.Truncate(limit)
+	}
+
 	if err := w.WriteMsg(resp); err != nil {
 		log.Printf("dns: write normal response: %v", err)
 	}

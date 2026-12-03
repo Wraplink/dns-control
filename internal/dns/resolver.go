@@ -168,7 +168,12 @@ func (r *Resolver) ResolveContext(ctx context.Context, req *mdns.Msg) (*mdns.Msg
 	var lastErr error
 
 	for _, upstream := range r.upstreams {
-		resp, _, err := r.client.Exchange(req, upstream)
+		resp, _, err := r.client.ExchangeContext(ctx, req, upstream)
+		if err == nil && resp.Truncated {
+			tcp := *r.client
+			tcp.Net = "tcp"
+			resp, _, err = tcp.ExchangeContext(ctx, req, upstream)
+		}
 
 		if err == nil {
 			return resp, nil
