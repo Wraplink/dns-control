@@ -3,6 +3,7 @@ package dns
 import (
 	"log"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -131,6 +132,10 @@ func (h *Handler) handleNormal(
 		return
 	}
 
+	h.writeForwardedResponse(w, req, resp)
+}
+
+func (h *Handler) writeForwardedResponse(w mdns.ResponseWriter, req, resp *mdns.Msg) {
 	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
 		limit := mdns.MinMsgSize
 		if opt := req.IsEdns0(); opt != nil {
@@ -140,7 +145,7 @@ func (h *Handler) handleNormal(
 	}
 
 	if err := w.WriteMsg(resp); err != nil {
-		log.Printf("dns: write normal response: %v", err)
+		log.Printf("dns: write forwarded response: %v", err)
 	}
 }
 
@@ -149,6 +154,22 @@ func (h *Handler) handleHijack(
 	req *mdns.Msg,
 	domainName string,
 ) {
+	if h.resolver != nil && h.resolver.originAgentURL != "" {
+		resp, err := h.resolver.Resolve(req)
+		if err != nil {
+			log.Printf("dns: agent resolution failed for %q: %v", domainName, err)
+			h.serverFailure(w, req)
+			return
+		}
+		if req.Question[0].Qtype == mdns.TypeA && resp.Rcode == mdns.RcodeSuccess {
+			if !h.rewriteHijackAnswer(w, req, resp, domainName) {
+				return
+			}
+		}
+		h.writeForwardedResponse(w, req, resp)
+		return
+	}
+
 	if req.Question[0].Qtype != mdns.TypeA {
 		// SNI routes only via the synthesized IPv4 address. HTTPS records
 		// can advertise alternate targets or address hints that bypass it.
@@ -163,6 +184,15 @@ func (h *Handler) handleHijack(
 		return
 	}
 
+	ip := h.hijackIP(domainName)
+	if ip == nil {
+		h.serverFailure(w, req)
+		return
+	}
+	h.writeAddressResponse(w, req, ip)
+}
+
+func (h *Handler) hijackIP(domainName string) net.IP {
 	selected, ok := h.allocations.NextCandidate(domainName, func(lease allocation.Lease) bool {
 		ip := net.ParseIP(lease.Address)
 		return lease.Type == allocation.TypeSNI && h.healthyAgent(lease.AgentID, lease.Type) &&
@@ -170,11 +200,59 @@ func (h *Handler) handleHijack(
 	})
 	if !ok {
 		log.Printf("dns: no healthy SNI allocation for %q", domainName)
-		h.serverFailure(w, req)
-		return
+		return nil
 	}
-	ip := net.ParseIP(selected.Address)
-	h.writeAddressResponse(w, req, ip.To4())
+	return net.ParseIP(selected.Address).To4()
+}
+
+func (h *Handler) rewriteHijackAnswer(w mdns.ResponseWriter, req, resp *mdns.Msg, domainName string) bool {
+	// Retain the CNAME chain and replace the terminal IPv4 RRset.
+	aliases := make(map[string]string)
+	for _, rr := range resp.Answer {
+		if alias, ok := rr.(*mdns.CNAME); ok {
+			aliases[mdns.CanonicalName(alias.Hdr.Name)] = mdns.CanonicalName(alias.Target)
+		}
+	}
+	owner := mdns.CanonicalName(req.Question[0].Name)
+	for range len(aliases) {
+		target, ok := aliases[owner]
+		if !ok {
+			break
+		}
+		owner = target
+	}
+
+	var replacement *mdns.A
+	answer := resp.Answer[:0]
+	for _, rr := range resp.Answer {
+		if mdns.CanonicalName(rr.Header().Name) == owner {
+			switch record := rr.(type) {
+			case *mdns.A:
+				if replacement == nil {
+					ip := h.hijackIP(domainName)
+					if ip == nil {
+						h.serverFailure(w, req)
+						return false
+					}
+					replacement = &mdns.A{Hdr: record.Hdr, A: ip}
+					replacement.Hdr.Ttl = min(record.Hdr.Ttl, h.ttl)
+					answer = append(answer, replacement)
+				}
+				continue
+			}
+		}
+		answer = append(answer, rr)
+	}
+	if replacement != nil {
+		resp.AuthenticatedData = false
+		// The upstream signature no longer authenticates the replaced RRset.
+		answer = slices.DeleteFunc(answer, func(rr mdns.RR) bool {
+			sig, ok := rr.(*mdns.RRSIG)
+			return ok && sig.TypeCovered == mdns.TypeA && mdns.CanonicalName(sig.Hdr.Name) == owner
+		})
+	}
+	resp.Answer = answer
+	return true
 }
 
 func (h *Handler) handleRoute(
