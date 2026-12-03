@@ -48,7 +48,7 @@ These counters are process-local and reset after restart. During orderly shutdow
 
 ## Persistent spool deployment and recovery
 
-The platform Compose configuration in [Platform PR #38](https://github.com/Wraplink/platform/pull/38) mounts the `dnsqueryspool` named volume at `/var/lib/wraplink/dns-query-spool` and sets:
+The Platform `compose.dns.yml` file mounts the `dnsqueryspool` named volume at `/var/lib/wraplink/dns-query-spool` and sets:
 
 ```dotenv
 WRAPLINK_DNS_QUERY_REPORT_ENABLED=false
@@ -56,11 +56,11 @@ WRAPLINK_DNS_QUERY_SPOOL_DIR=/var/lib/wraplink/dns-query-spool
 WRAPLINK_DNS_QUERY_SPOOL_MAX_BYTES=67108864
 ```
 
-After deploying Backend ingestion and the DNS-Control reporter, set `WRAPLINK_DNS_QUERY_REPORT_ENABLED=true`. Ensure the container UID can create files in the spool directory. The spool uses owner-restricted files and synchronized publication to disk; do not share the same spool directory between independent controllers. Back up or retain the volume before destructive upgrades.
+On the Platform host, deploy Backend first with `bash scripts/deploy.sh prod`, then deploy DNS Control with `bash scripts/deploy.sh dns`. After deploying Backend ingestion and the DNS-Control reporter, set `WRAPLINK_DNS_QUERY_REPORT_ENABLED=true`. Ensure the container UID can create files in the spool directory. The spool uses owner-restricted files and synchronized publication to disk; do not share the same spool directory between independent controllers. Back up or retain the volume before destructive upgrades.
 
 ```bash
-docker compose -f compose.yml -f compose.prod.yml config --quiet
-docker compose -f compose.yml -f compose.prod.yml logs --tail=100 dns-control
+docker compose -f compose.yml -f compose.prod.yml -f compose.dns.yml config --quiet
+docker compose -f compose.yml -f compose.prod.yml -f compose.dns.yml logs --tail=100 dns-control
 docker volume ls --filter name=dnsqueryspool
 ```
 
