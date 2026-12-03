@@ -142,7 +142,9 @@ func (h *Handler) handleHijack(
 	domainName string,
 ) {
 	if req.Question[0].Qtype != mdns.TypeA {
-		if req.Question[0].Qtype == mdns.TypeAAAA {
+		// SNI routes only via the synthesized IPv4 address. HTTPS records
+		// can advertise alternate targets or address hints that bypass it.
+		if req.Question[0].Qtype == mdns.TypeAAAA || req.Question[0].Qtype == mdns.TypeHTTPS {
 			resp := new(mdns.Msg)
 			resp.SetReply(req)
 			_ = w.WriteMsg(resp)
