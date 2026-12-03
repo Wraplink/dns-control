@@ -48,7 +48,7 @@ func serveRoundRobinUpstream(t *testing.T, address net.IP) string {
 	}
 	started := make(chan struct{})
 	server := &mdns.Server{
-		PacketConn: conn,
+		PacketConn:        conn,
 		NotifyStartedFunc: func() { close(started) },
 		Handler: mdns.HandlerFunc(func(w mdns.ResponseWriter, query *mdns.Msg) {
 			reply := new(mdns.Msg)
