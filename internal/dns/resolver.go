@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	mdns "github.com/miekg/dns"
@@ -31,7 +30,6 @@ func parentHopCount(ctx context.Context) int {
 type Resolver struct {
 	client           *mdns.Client
 	upstreams        []string
-	nextUpstream     atomic.Uint64
 	parentURL        string
 	parentToken      string
 	originAgentURL   string
@@ -169,10 +167,7 @@ func (r *Resolver) ResolveContext(ctx context.Context, req *mdns.Msg) (*mdns.Msg
 
 	var lastErr error
 
-	start := r.nextUpstream.Add(1) - 1
-	for offset := range r.upstreams {
-		index := (start + uint64(offset)) % uint64(len(r.upstreams))
-		upstream := r.upstreams[index]
+	for _, upstream := range r.upstreams {
 		resp, _, err := r.client.Exchange(req, upstream)
 
 		if err == nil {
