@@ -16,7 +16,7 @@ RUN mkdir -p /out/dns-query-spool && chmod 0700 /out/dns-query-spool && \
 FROM scratch
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /out/dns-control /dns-control
-COPY config.yaml /etc/dns-control/config.yaml
+COPY config.yaml.example /etc/dns-control/config.yaml
 # Docker named volumes inherit this writable directory on first creation.
 COPY --from=builder --chown=10001:10001 /out/dns-query-spool /var/lib/wraplink/dns-query-spool
 

@@ -18,6 +18,8 @@ git clone https://github.com/Wraplink/dns-control.git /opt/wraplink/dns-control
 cd /opt/wraplink/dns-control
 ```
 
+On a fresh standalone checkout, run `cp config.yaml.example config.yaml` and edit the local `config.yaml`. Keep your existing config when upgrading.
+
 The standalone `config.yaml` uses environment placeholders. Example values:
 
 ```dotenv

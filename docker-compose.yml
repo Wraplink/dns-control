@@ -21,4 +21,4 @@ services:
       AGENT_TOKEN: "CHANGE-ME"
 
     volumes:
-      - ./configs/config.yaml:/etc/dns-control/config.yaml:ro
+      - ./config.yaml:/etc/dns-control/config.yaml:ro
