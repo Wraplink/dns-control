@@ -180,3 +180,32 @@ versions only after both CI suites and authenticated end-to-end tests pass.
 Bind DNS to a dual-stack listener such as `[::]:53` on Linux and allow inbound TCP and UDP port 53 over IPv6. Add reachable resolver IPs to `node.public_dns` so clients can see them on the connection page. Verify the advertised IPv6 resolver from an entitled IPv6 client. DNS ingress and the web/API reverse proxy must preserve the client source address for entitlement checks. When publishing container ports, verify native IPv6 connectivity and source preservation before advertising the resolver.
 
 For SNI hijack, a managed AAAA query receives the healthy edge agent's IPv6 address when independent origin DNS returns an AAAA record. Full Route publishes the address family of the acknowledged assignment. Managed address answers use the edge address.
+
+## Optional DNS over TLS for OPNsense
+
+Point a DNS hostname such as `dns.example.net` at the DNS Control host and
+obtain a certificate for that name. Configure a separate TCP listener in
+the existing `dns` section:
+
+```yaml
+tls_listen: ":853"
+tls_cert_file: "/run/dns-tls/fullchain.pem"
+tls_key_file: "/run/dns-tls/privkey.pem"
+```
+
+Mount the PEM files read-only when running in a container. The DNS Control
+process must be able to read the private key. Restart DNS Control after a
+certificate renewal. Allow inbound TCP/853 and ensure the published port
+preserves the client source IP. DNS Control uses that source IP for the same
+entitlement checks and managed DNS policies as port 53.
+
+In OPNsense, open **Services → Unbound DNS → DNS over TLS**. Add the DNS
+Control IP as **Server IP**, set **Server Port** to `853`, and enter the
+certificate hostname in **Verify CN**. Leave **Domain** blank to forward
+all queries. After confirming DoT works, remove the duplicate catch-all
+under Query Forwarding. The PS5 continues to use the OPNsense LAN IP as DNS.
+
+From an entitled client, check the certificate and the DNS reply with
+`kdig @185.105.239.129 +tls +tls-ca +tls-host=dns.example.net example.org A`.
+Substitute your actual resolver IP and certificate hostname. For a managed
+test domain, verify that the answer is the assigned edge IP.

@@ -20,6 +20,9 @@ type Config struct {
 }
 
 type DNSConfig struct {
+	TLSListen            string   `yaml:"tls_listen"`
+	TLSCertFile          string   `yaml:"tls_cert_file"`
+	TLSKeyFile           string   `yaml:"tls_key_file"`
 	Listen               string   `yaml:"listen"`
 	Upstream             []string `yaml:"upstream"`
 	TTL                  uint32   `yaml:"ttl"`
@@ -110,6 +113,14 @@ func Load(filename string) (Config, error) {
 func (c Config) Validate() error {
 	if c.DNS.Listen == "" {
 		return fmt.Errorf("dns.listen is required")
+	}
+	if c.DNS.TLSListen != "" || c.DNS.TLSCertFile != "" || c.DNS.TLSKeyFile != "" {
+		if c.DNS.TLSListen == "" || c.DNS.TLSCertFile == "" || c.DNS.TLSKeyFile == "" {
+			return fmt.Errorf("dns.tls_listen, dns.tls_cert_file and dns.tls_key_file must be configured together")
+		}
+		if _, port, err := net.SplitHostPort(c.DNS.TLSListen); err != nil || port == "" {
+			return fmt.Errorf("dns.tls_listen must be a host:port address")
+		}
 	}
 	for i, upstream := range c.DNS.Upstream {
 		if upstream == "" {

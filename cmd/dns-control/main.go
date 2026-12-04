@@ -160,6 +160,11 @@ func main() {
 		log.Printf("dns query reporting enabled controller=%s", cfg.Node.ID)
 	}
 	dnsServer := dns.NewServer(cfg.DNS.Listen, servingHandler)
+	if cfg.DNS.TLSListen != "" {
+		if err := dnsServer.EnableTLS(cfg.DNS.TLSListen, cfg.DNS.TLSCertFile, cfg.DNS.TLSKeyFile); err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	var routeReporter *backendregistry.Client
 	if cfg.Backend.Enabled() && cfg.Node.Enabled() {

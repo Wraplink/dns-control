@@ -1,5 +1,9 @@
 dns:
   listen: ${DNS_LISTEN}
+  # Optional DNS over TLS. Leave all three values empty to disable it.
+  tls_listen: "${DNS_TLS_LISTEN}"
+  tls_cert_file: "${DNS_TLS_CERT_FILE}"
+  tls_key_file: "${DNS_TLS_KEY_FILE}"
 
   upstream: [${DNS_UPSTREAM}]
   ttl: 10
