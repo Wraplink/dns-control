@@ -62,14 +62,19 @@ func (h *Handler) ServeDNS(
 		return
 	}
 
-	// A configured control plane is an allowlist: unauthorized clients must
-	// receive no recursive or managed DNS answers.
-	if h.entitlements != nil && !h.entitlements.Allowed(responseWriterIP(w)) && !(h.allowLoopbackQueries && isLoopbackDNSClient(w)) {
-		setResolutionMode(w, "refused")
-		resp := new(mdns.Msg)
-		resp.SetRcode(req, mdns.RcodeRefused)
-		_ = w.WriteMsg(resp)
-		return
+	// Authorize the packet source and select its mode from the same snapshot.
+	var clientAccess entitlement.Item
+	enforceAccess := h.entitlements != nil && !(h.allowLoopbackQueries && isLoopbackDNSClient(w))
+	if enforceAccess {
+		var allowed bool
+		clientAccess, allowed = h.entitlements.Get(responseWriterIP(w))
+		if !allowed {
+			setResolutionMode(w, "refused")
+			resp := new(mdns.Msg)
+			resp.SetRcode(req, mdns.RcodeRefused)
+			_ = w.WriteMsg(resp)
+			return
+		}
 	}
 
 	question := req.Question[0]
@@ -82,20 +87,11 @@ func (h *Handler) ServeDNS(
 		return
 	}
 
-	if h.entitlements != nil && !(h.allowLoopbackQueries && isLoopbackDNSClient(w)) {
-		entitlement, allowed := h.entitlements.Get(responseWriterIP(w))
-		if !allowed {
-			setResolutionMode(w, "servfail")
-			h.serverFailure(w, req)
-			return
-		}
-		if !rule.AppliesTo(entitlement.ConnectionMode) {
-			// This client selected another profile. Return the ordinary
-			// upstream DNS answer; never apply someone else's mode.
-			setResolutionMode(w, "normal")
-			h.handleNormal(w, req)
-			return
-		}
+	if enforceAccess && !rule.AppliesTo(clientAccess.ConnectionMode) {
+		// The requested policy does not apply to this client's connection mode.
+		setResolutionMode(w, "normal")
+		h.handleNormal(w, req)
+		return
 	}
 
 	setResolutionMode(w, string(rule.Mode))
@@ -359,20 +355,22 @@ func (h *Handler) serverFailure(
 }
 
 func responseWriterIP(w mdns.ResponseWriter) net.IP {
-	if w == nil || w.RemoteAddr() == nil {
+	if w == nil {
 		return nil
 	}
-
-	switch addr := w.RemoteAddr().(type) {
+	peer := w.RemoteAddr()
+	switch addr := peer.(type) {
+	case nil:
+		return nil
 	case *net.UDPAddr:
 		return addr.IP
 	case *net.TCPAddr:
 		return addr.IP
 	}
 
-	host, _, err := net.SplitHostPort(w.RemoteAddr().String())
+	host, _, err := net.SplitHostPort(peer.String())
 	if err != nil {
-		return net.ParseIP(w.RemoteAddr().String())
+		return net.ParseIP(peer.String())
 	}
 	return net.ParseIP(host)
 }

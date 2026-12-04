@@ -89,42 +89,31 @@ func (s *Store) Replace(snapshot Snapshot) {
 }
 
 func (s *Store) Allowed(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-
-	key := canonicalIP(ip.String())
-	if key == "" {
-		return false
-	}
-
-	now := time.Now().UTC()
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	if !s.freshLocked(now) {
-		return false
-	}
-
-	item, ok := s.byIP[key]
-	if !ok {
-		return false
-	}
-
-	return item.ExpiresAt.After(now) && usableBandwidth(item)
+	_, allowed := s.Get(ip)
+	return allowed
 }
 
 func (s *Store) Get(ip net.IP) (Item, bool) {
-	if !s.Allowed(ip) {
+	if ip == nil {
+		return Item{}, false
+	}
+	key := canonicalIP(ip.String())
+	if key == "" {
 		return Item{}, false
 	}
 
-	key := canonicalIP(ip.String())
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+
+	now := time.Now().UTC()
+	if !s.freshLocked(now) {
+		return Item{}, false
+	}
 	item, ok := s.byIP[key]
-	return item, ok
+	if !ok || !item.ExpiresAt.After(now) || !usableBandwidth(item) {
+		return Item{}, false
+	}
+	return item, true
 }
 
 func (s *Store) AccessSnapshot() (uint64, []Grant) {

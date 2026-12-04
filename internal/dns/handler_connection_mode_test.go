@@ -74,6 +74,7 @@ func TestPerClientModeChangesActualDNSAnswer(t *testing.T) {
 		{ClientIP: "203.0.113.10", ConnectionMode: "gaming", DataLimitBytes: 2000, RemainingBytes: 1000, ExpiresAt: expires},
 		{ClientIP: "203.0.113.11", ConnectionMode: "streaming", DataLimitBytes: 2000, RemainingBytes: 1000, ExpiresAt: expires},
 		{ClientIP: "203.0.113.12", ConnectionMode: "smart", DataLimitBytes: 2000, RemainingBytes: 1000, ExpiresAt: expires},
+		{ClientIP: "2001:0db8::10", ConnectionMode: "gaming", DataLimitBytes: 2000, RemainingBytes: 1000, ExpiresAt: expires},
 	}})
 
 	agents := agentregistry.NewStore()
@@ -86,6 +87,9 @@ func TestPerClientModeChangesActualDNSAnswer(t *testing.T) {
 		{"203.0.113.11", "192.0.2.10"},
 		{"203.0.113.12", "198.51.100.30"},
 		{"203.0.113.13", ""},
+		{"::ffff:203.0.113.10", "198.51.100.30"},
+		{"2001:db8::10", "198.51.100.30"},
+		{"2001:db8::11", ""},
 	} {
 		t.Run(tc.client, func(t *testing.T) {
 			w := &memoryDNSWriter{clientIP: net.ParseIP(tc.client)}
