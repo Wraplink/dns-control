@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -98,6 +99,65 @@ func TestDNSOverTLSUsesSourceIPEntitlement(t *testing.T) {
 		if test.rcode == mdns.RcodeSuccess {
 			if len(reply.Answer) != 1 || reply.Answer[0].String() != "dot.example.\t30\tIN\tA\t192.0.2.10" {
 				t.Fatalf("unexpected managed answer: %v", reply.Answer)
+			}
+		}
+	}
+}
+
+func TestDNSOverTLSProductionStartup(t *testing.T) {
+	fixture := httptest.NewTLSServer(nil)
+	cert := fixture.TLS.Certificates[0]
+	roots := x509.NewCertPool()
+	roots.AddCert(fixture.Certificate())
+	fixture.Close()
+	key, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	handler := mdns.HandlerFunc(func(w mdns.ResponseWriter, q *mdns.Msg) {
+		_ = w.WriteMsg(new(mdns.Msg).SetReply(q))
+	})
+	server := NewServer("127.0.0.1:0", handler)
+	if err := server.EnableTLS("127.0.0.1:0", certFile, keyFile); err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the same ListenAndServe path used by Start, not ActivateAndServe.
+	dot := server.tlsServer
+	ready, done := make(chan struct{}), make(chan error, 1)
+	dot.NotifyStartedFunc = func() { close(ready) }
+	go func() { done <- dot.ListenAndServe() }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("start DoT: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("DoT startup timed out")
+	}
+	defer dot.Shutdown()
+	client := &mdns.Client{
+		Net:       "tcp-tls",
+		Timeout:   time.Second,
+		TLSConfig: &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"},
+	}
+	addr := dot.Listener.Addr().(*net.TCPAddr).String()
+	q := new(mdns.Msg).SetQuestion("dot.example.", mdns.TypeA)
+	for i := 0; i < 2; i++ {
+		reply, _, err := client.Exchange(q, addr)
+		if err != nil || reply.Rcode != mdns.RcodeSuccess {
+			t.Fatalf("DoT query: reply=%v err=%v", reply, err)
+		}
+		// A temporary missing key must not interrupt existing service.
+		if i == 0 {
+			if err := os.Remove(keyFile); err != nil {
+				t.Fatal(err)
 			}
 		}
 	}
