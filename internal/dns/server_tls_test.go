@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -98,6 +99,83 @@ func TestDNSOverTLSUsesSourceIPEntitlement(t *testing.T) {
 		if test.rcode == mdns.RcodeSuccess {
 			if len(reply.Answer) != 1 || reply.Answer[0].String() != "dot.example.\t30\tIN\tA\t192.0.2.10" {
 				t.Fatalf("unexpected managed answer: %v", reply.Answer)
+			}
+		}
+	}
+}
+
+func TestDNSOverTLSProductionStartup(t *testing.T) {
+	fixture := httptest.NewTLSServer(nil)
+	cert := fixture.TLS.Certificates[0]
+	roots := x509.NewCertPool()
+	roots.AddCert(fixture.Certificate())
+	fixture.Close()
+	key, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	handler := mdns.HandlerFunc(func(w mdns.ResponseWriter, q *mdns.Msg) {
+		_ = w.WriteMsg(new(mdns.Msg).SetReply(q))
+	})
+	server := NewServer("127.0.0.1:0", handler)
+	if err := server.EnableTLS("127.0.0.1:0", certFile, keyFile); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan *mdns.Server, 3)
+	done := make(chan error, 1)
+	server.onStarted = func(listener *mdns.Server) { ready <- listener }
+	go func() { done <- server.Start() }()
+	listeners := make(map[string]*mdns.Server)
+	for i := 0; i < 3; i++ {
+		select {
+		case listener := <-ready:
+			listeners[listener.Net] = listener
+			t.Cleanup(func() { _ = listener.Shutdown() })
+		case err := <-done:
+			t.Fatalf("start DNS: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("DNS startup timed out")
+		}
+	}
+	dot := listeners["tcp-tls"]
+	for _, network := range []string{"udp", "tcp"} {
+		listener := listeners[network]
+		var addr string
+		if network == "udp" {
+			addr = listener.PacketConn.LocalAddr().String()
+		} else {
+			addr = listener.Listener.Addr().String()
+		}
+		client := &mdns.Client{Net: network, Timeout: time.Second}
+		reply, _, err := client.Exchange(new(mdns.Msg).SetQuestion("dot.example.", mdns.TypeA), addr)
+		if err != nil || reply.Rcode != mdns.RcodeSuccess {
+			t.Fatalf("%s query: reply=%v err=%v", network, reply, err)
+		}
+	}
+	client := &mdns.Client{
+		Net:       "tcp-tls",
+		Timeout:   time.Second,
+		TLSConfig: &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"},
+	}
+	addr := dot.Listener.Addr().(*net.TCPAddr).String()
+	q := new(mdns.Msg).SetQuestion("dot.example.", mdns.TypeA)
+	for i := 0; i < 2; i++ {
+		reply, _, err := client.Exchange(q, addr)
+		if err != nil || reply.Rcode != mdns.RcodeSuccess {
+			t.Fatalf("DoT query: reply=%v err=%v", reply, err)
+		}
+		// Cached certificate must remain usable if the key disappears.
+		if i == 0 {
+			if err := os.Remove(keyFile); err != nil {
+				t.Fatal(err)
 			}
 		}
 	}
