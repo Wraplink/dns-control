@@ -1,6 +1,11 @@
+# Optional DNS over TLS overlay for docker-compose.yml.
 services:
   dns-control:
+    environment:
+      DNS_TLS_LISTEN: ":853"
+      DNS_TLS_CERT_FILE: /run/dns-tls/fullchain.pem
+      DNS_TLS_KEY_FILE: /run/dns-tls/privkey.pem
     ports:
-      - "853:853/tcp"
+      - "${DNS_TLS_PORT:-853}:853/tcp"
     volumes:
-      - ./dns-tls:/run/dns-tls:ro
+      - "${DNS_TLS_CERT_DIR:?set DNS_TLS_CERT_DIR}:/run/dns-tls:ro"
