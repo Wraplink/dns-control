@@ -7,7 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
- "os"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -21,19 +21,19 @@ import (
 )
 
 type Handler struct {
- sharedAllocations bool
-	domains         *domain.Store
-	allocations     *allocation.Store
-	agents          *agentregistry.Store
-	entitlements    *entitlement.Store
-	token           string
-	originIPv4Token string
-	resolver        *dns.Resolver
-	syncStatus      *DomainSyncStatus
-	backendRoutes   *backendregistry.Client
-	router          http.Handler
-	reportMu        sync.Mutex
-	reported        map[string]backendregistry.RouteActivation
+	sharedAllocations bool
+	domains           *domain.Store
+	allocations       *allocation.Store
+	agents            *agentregistry.Store
+	entitlements      *entitlement.Store
+	token             string
+	originIPv4Token   string
+	resolver          *dns.Resolver
+	syncStatus        *DomainSyncStatus
+	backendRoutes     *backendregistry.Client
+	router            http.Handler
+	reportMu          sync.Mutex
+	reported          map[string]backendregistry.RouteActivation
 }
 
 func NewHandler(
@@ -54,7 +54,7 @@ func NewHandlerWithSyncStatus(domains *domain.Store, allocations *allocation.Sto
 func NewHandlerWithRouteReporter(ctx context.Context, domains *domain.Store, allocations *allocation.Store, agents *agentregistry.Store, entitlements *entitlement.Store, token, originIPv4Token string, status *DomainSyncStatus, reporter *backendregistry.Client, resolvers ...*dns.Resolver) http.Handler {
 	handler := newHandler(domains, allocations, agents, entitlements, token, status, resolvers...)
 	handler.originIPv4Token = originIPv4Token
- handler.sharedAllocations = os.Getenv("WRAPLINK_SHARED_ALLOCATIONS_ENABLED") == "true"
+	handler.sharedAllocations = os.Getenv("WRAPLINK_SHARED_ALLOCATIONS_ENABLED") == "true"
 	handler.SetRouteReporter(reporter)
 	go handler.RunRouteReporter(ctx, 10*time.Second)
 	return handler.authHandler()
@@ -224,7 +224,10 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) poll(w http.ResponseWriter, r *http.Request) {
- if h.sharedAllocations { writeJSON(w,http.StatusConflict,map[string]any{"error":"allocations are managed by backend"}); return }
+	if h.sharedAllocations {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "allocations are managed by backend"})
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -298,7 +301,9 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	releases := req.LeaseIDs
- if !h.sharedAllocations { releases = h.allocations.Heartbeat(req.AgentID, req.LeaseIDs) }
+	if !h.sharedAllocations {
+		releases = h.allocations.Heartbeat(req.AgentID, req.LeaseIDs)
+	}
 	writeJSON(w, http.StatusOK, HeartbeatResponse{
 		OK:                  true,
 		Registered:          true,
@@ -323,7 +328,10 @@ func (h *Handler) entitlementDelta(agentRevision uint64) (uint64, []entitlement.
 }
 
 func (h *Handler) report(w http.ResponseWriter, r *http.Request) {
- if h.sharedAllocations { writeJSON(w,http.StatusConflict,map[string]any{"error":"allocations are managed by backend"}); return }
+	if h.sharedAllocations {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "allocations are managed by backend"})
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
