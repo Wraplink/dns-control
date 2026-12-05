@@ -129,19 +129,37 @@ func TestDNSOverTLSProductionStartup(t *testing.T) {
 	if err := server.EnableTLS("127.0.0.1:0", certFile, keyFile); err != nil {
 		t.Fatal(err)
 	}
-	// Exercise the same ListenAndServe path used by Start, not ActivateAndServe.
-	dot := server.tlsServer
-	ready, done := make(chan struct{}), make(chan error, 1)
-	dot.NotifyStartedFunc = func() { close(ready) }
-	go func() { done <- dot.ListenAndServe() }()
-	select {
-	case <-ready:
-	case err := <-done:
-		t.Fatalf("start DoT: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("DoT startup timed out")
+	ready := make(chan *mdns.Server, 3)
+	done := make(chan error, 1)
+	server.onStarted = func(listener *mdns.Server) { ready <- listener }
+	go func() { done <- server.Start() }()
+	listeners := make(map[string]*mdns.Server)
+	for i := 0; i < 3; i++ {
+		select {
+		case listener := <-ready:
+			listeners[listener.Net] = listener
+			t.Cleanup(func() { _ = listener.Shutdown() })
+		case err := <-done:
+			t.Fatalf("start DNS: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("DNS startup timed out")
+		}
 	}
-	defer dot.Shutdown()
+	dot := listeners["tcp-tls"]
+	for _, network := range []string{"udp", "tcp"} {
+		listener := listeners[network]
+		var addr string
+		if network == "udp" {
+			addr = listener.PacketConn.LocalAddr().String()
+		} else {
+			addr = listener.Listener.Addr().String()
+		}
+		client := &mdns.Client{Net: network, Timeout: time.Second}
+		reply, _, err := client.Exchange(new(mdns.Msg).SetQuestion("dot.example.", mdns.TypeA), addr)
+		if err != nil || reply.Rcode != mdns.RcodeSuccess {
+			t.Fatalf("%s query: reply=%v err=%v", network, reply, err)
+		}
+	}
 	client := &mdns.Client{
 		Net:       "tcp-tls",
 		Timeout:   time.Second,
@@ -154,7 +172,7 @@ func TestDNSOverTLSProductionStartup(t *testing.T) {
 		if err != nil || reply.Rcode != mdns.RcodeSuccess {
 			t.Fatalf("DoT query: reply=%v err=%v", reply, err)
 		}
-		// A temporary missing key must not interrupt existing service.
+		// Cached certificate must remain usable if the key disappears.
 		if i == 0 {
 			if err := os.Remove(keyFile); err != nil {
 				t.Fatal(err)
