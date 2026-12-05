@@ -66,11 +66,12 @@ func (s *Store) ReplaceSharedSnapshot(snapshot Snapshot, maxAge time.Duration) e
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if snapshot.Revision < s.revision {
-		return fmt.Errorf("older allocation revision")
+	if snapshot.Revision < s.revision || snapshot.GeneratedAt.Before(s.snapshotGeneratedAt) {
+		return fmt.Errorf("older allocation snapshot")
 	}
 	s.leases = next
 	s.revision = snapshot.Revision
+	s.snapshotGeneratedAt = snapshot.GeneratedAt
 	for name := range s.roundRobin {
 		if _, ok := next[name]; !ok {
 			delete(s.roundRobin, name)
