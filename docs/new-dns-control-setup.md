@@ -79,14 +79,18 @@ Use the checked-in `docker-compose.yml`; do not create a second Compose file. It
 
 ## 6. Start and verify
 
+For DNS with DNS over TLS (DoT), configure the certificate directory as described in section 8 before starting:
+
 ```bash
-docker compose config --quiet
-docker compose up -d --build
-docker compose ps
-docker compose logs --tail=100 dns-control
+docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.dot.yml config --quiet
+docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.dot.yml up -d --build
+docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.dot.yml ps
+docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.dot.yml logs --tail=100 dns-control
 dig @127.0.0.1 example.org A
 dig +tcp @127.0.0.1 example.org A
 ```
+
+For plain DNS only (without DoT), omit `-f docker-compose.dot.yml` from these commands.
 
 Verify that Backend registration and heartbeat for `NODE_ID` succeed, and that the advertised public address matches the reachable host IP. Test externally using an **entitled** client. Unentitled remote queries may be refused by design. A host-side loopback query through Docker port publishing may appear to originate from the Docker bridge rather than loopback; use an entitled external client for definitive testing. Check firewall, UDP/TCP 53 forwarding, Backend allowlist, sync key, and upstream egress if validation fails.
 
@@ -122,10 +126,12 @@ Open the configured TCP port (default 853) in the firewall. Use `--env-file .env
 
 ## 9. Upgrades and troubleshooting
 
+The commands below assume DoT is enabled. For plain DNS only, omit `-f docker-compose.dot.yml`.
+
 ```bash
 git pull --ff-only
-docker compose up -d --build
-docker compose logs --tail=100 dns-control
+docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.dot.yml up -d --build
+docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.dot.yml logs --tail=100 dns-control
 ```
 
 - **Port binding failure:** inspect `ss -lntup`; host UDP/TCP 53 must be free.
