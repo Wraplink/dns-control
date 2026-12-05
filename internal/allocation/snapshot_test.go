@@ -56,3 +56,23 @@ func TestSharedSnapshotRejectsInvalidInput(t *testing.T) {
 		t.Fatal("expired lease accepted")
 	}
 }
+
+func TestSharedSnapshotRejectsOutOfOrderReplay(t *testing.T) {
+	now := time.Now().UTC()
+	store := NewStore(time.Minute)
+	lease := Lease{ID: "lease-1", Domain: "example.org", Type: TypeSNI, State: StateActive, AgentID: "edge-1", Address: "192.0.2.10", Revision: 1, ExpiresAt: now.Add(time.Minute)}
+	old := Snapshot{Revision: 1, GeneratedAt: now.Add(-time.Second), Leases: []Lease{lease}}
+	current := Snapshot{Revision: 1, GeneratedAt: now, Leases: []Lease{}}
+	if err := store.ReplaceSharedSnapshot(old, 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReplaceSharedSnapshot(current, 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReplaceSharedSnapshot(old, 15*time.Second); err == nil {
+		t.Fatal("out-of-order snapshot accepted")
+	}
+	if len(store.ActiveCandidates("example.org")) != 0 {
+		t.Fatal("withdrawn lease restored by replay")
+	}
+}
