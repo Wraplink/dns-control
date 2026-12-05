@@ -59,7 +59,22 @@ func main() {
 	if authoritativeAgents && (!cfg.Backend.Enabled() || !cfg.Node.Enabled()) {
 		log.Fatal("backend agent snapshot synchronization requires backend and DNS node registration to be enabled")
 	}
-	syncStatus := &api.DomainSyncStatus{Enabled: cfg.Backend.Enabled() && cfg.Node.Enabled()}
+	sharedAllocations := os.Getenv("WRAPLINK_SHARED_ALLOCATIONS_ENABLED") == "true"
+ dnsAllocationStore := allocationStore
+ if sharedAllocations {
+  if !authoritativeAgents || !cfg.Backend.Enabled() || !cfg.Node.Enabled() {
+   log.Fatal("shared allocations require backend, node registration and authoritative agent snapshots")
+  }
+  dnsAllocationStore = allocation.NewStore(cfg.Agent.LeaseDuration)
+  client := allocation.SnapshotClient{BaseURL: cfg.Backend.URL, ControlKey: cfg.Backend.ControlKey}
+  go func() {
+   if err := client.Run(context.Background(), dnsAllocationStore, 5*time.Second, 15*time.Second); err != nil {
+    log.Fatalf("shared allocation synchronization: %v", err)
+   }
+  }()
+  log.Printf("shared allocation synchronization enabled interval=5s max_stale=15s")
+ }
+ syncStatus := &api.DomainSyncStatus{Enabled: cfg.Backend.Enabled() && cfg.Node.Enabled()}
 
 	var entitlementStore *entitlement.Store
 	if cfg.Backend.Enabled() {
@@ -128,7 +143,7 @@ func main() {
 	dnsHandler := dns.NewHandler(
 		resolver,
 		domainStore,
-		allocationStore,
+		dnsAllocationStore,
 		entitlementStore,
 		cfg.DNS.TTL,
 		dnsAgentStore,
@@ -167,7 +182,7 @@ func main() {
 	}
 
 	var routeReporter *backendregistry.Client
-	if cfg.Backend.Enabled() && cfg.Node.Enabled() {
+	if !sharedAllocations && cfg.Backend.Enabled() && cfg.Node.Enabled() {
 		routeReporter = backendregistry.NewClient(cfg.Backend.URL, cfg.Backend.ControlKey)
 	}
 	apiHandler := api.NewHandlerWithRouteReporter(
