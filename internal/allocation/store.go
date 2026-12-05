@@ -19,7 +19,8 @@ type Store struct {
 	leases   map[string]*Lease
 	routeIPs map[netip.Addr]struct{}
 
-	revision uint64
+	revision            uint64
+	snapshotGeneratedAt time.Time
 
 	leaseDuration time.Duration
 	roundRobin    map[string]uint64
