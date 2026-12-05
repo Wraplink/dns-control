@@ -1,5 +1,7 @@
-
-
-# Local runtime configuration
+# Local runtime configuration and secrets
 /config.yml
 /config.yaml
+/.env
+/.env.*
+!/.env.example
+/dns-tls/
