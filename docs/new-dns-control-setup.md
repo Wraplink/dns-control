@@ -104,22 +104,21 @@ Add these to `.env.local` and recreate the container. The named volume preserves
 
 ## 8. Optional DNS over TLS (DoT)
 
-For OPNsense or another DoT client, issue a trusted certificate for a DNS hostname pointing at this host. Mount certificate and private key read-only, ensuring UID 10001 in the container can read the key. Add to `.env.local`:
+For OPNsense or another DoT client, issue a trusted certificate for a DNS hostname pointing at this host. Mount certificate and private key read-only, ensuring UID 10001 in the container can read the key. Set the following in `.env.local`:
 
 ```dotenv
-DNS_TLS_LISTEN=:853
-DNS_TLS_CERT_FILE=/run/dns-tls/fullchain.pem
-DNS_TLS_KEY_FILE=/run/dns-tls/privkey.pem
+DNS_TLS_PORT=853
+DNS_TLS_CERT_DIR=./dns-tls
 ```
 
-Use the checked-in `docker-compose.dot.yml` override, which publishes TCP/853 and mounts `./dns-tls` read-only. Place the PEM files inside `./dns-tls` and protect the private key. Use both Compose files for all subsequent DoT deployments and upgrades. Recreate after enabling DoT and after certificate renewal:
+Use the checked-in `docker-compose.dot.yml` override, which configures the TLS listener and PEM paths automatically, publishes `DNS_TLS_PORT` (default 853), and mounts `DNS_TLS_CERT_DIR` read-only. Place the PEM files inside `./dns-tls` and protect the private key. Use both Compose files for all subsequent DoT deployments and upgrades. Recreate after enabling DoT and after certificate renewal:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.dot.yml up -d --force-recreate dns-control
+docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.dot.yml up -d --force-recreate dns-control
 kdig @YOUR_PUBLIC_DNS_IP -p 853 +tls +tls-ca +tls-sni=YOUR_DNS_HOSTNAME +tls-hostname=YOUR_DNS_HOSTNAME example.org A
 ```
 
-Open TCP/853 in the firewall. In OPNsense **Services → Unbound DNS → DNS over TLS**, set Server IP to the DNS host, port 853, and Verify CN to the certificate hostname. Leave Domain empty for catch-all forwarding. Avoid simultaneously configuring a duplicate catch-all Query Forwarding rule. **Important:** when a router forwards DNS on behalf of PS5 clients, DNS Control may see the router's source IP rather than each console's; ensure entitlement and source-IP handling are compatible before production rollout.
+Open the configured TCP port (default 853) in the firewall. Use `--env-file .env.local` with every DoT Compose command so Compose can interpolate the host port and certificate directory. In OPNsense **Services → Unbound DNS → DNS over TLS**, set Server IP to the DNS host, port 853, and Verify CN to the certificate hostname. Leave Domain empty for catch-all forwarding. Avoid simultaneously configuring a duplicate catch-all Query Forwarding rule. **Important:** when a router forwards DNS on behalf of PS5 clients, DNS Control may see the router's source IP rather than each console's; ensure entitlement and source-IP handling are compatible before production rollout.
 
 ## 9. Upgrades and troubleshooting
 
