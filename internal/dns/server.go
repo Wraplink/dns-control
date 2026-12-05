@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"log"
+	"sync"
 
 	mdns "github.com/miekg/dns"
 )
@@ -30,11 +31,23 @@ func (s *Server) EnableTLS(listen, certFile, keyFile string) error {
 	if err != nil {
 		return fmt.Errorf("load DNS over TLS certificate: %w", err)
 	}
+	// Reload the pair on new handshakes; retain the last valid pair if renewal
+	// temporarily leaves the files missing or inconsistent.
+	var mu sync.Mutex
+	getCertificate := func(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if next, err := tls.LoadX509KeyPair(certFile, keyFile); err == nil {
+			cert = next
+		}
+		current := cert
+		return &current, nil
+	}
 	s.tlsServer = &mdns.Server{
 		Addr:      listen,
 		Net:       "tcp-tls",
 		Handler:   s.handler,
-		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
+		TLSConfig: &tls.Config{GetCertificate: getCertificate, MinVersion: tls.VersionTLS12},
 	}
 	return nil
 }
