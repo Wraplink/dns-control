@@ -27,6 +27,9 @@ func TestHijackAnswersOnlyWithEdgeIPv6(t *testing.T) {
 		if query.Question[0].Name == "dual.example." && query.Question[0].Qtype == mdns.TypeA {
 			reply.Answer = []mdns.RR{&mdns.A{Hdr: mdns.RR_Header{Name: "dual.example.", Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 60}, A: net.ParseIP("192.0.2.99")}}
 		}
+		if query.Question[0].Name == "alias.example." && query.Question[0].Qtype == mdns.TypeAAAA {
+			reply.Answer = []mdns.RR{&mdns.CNAME{Hdr: mdns.RR_Header{Name: "alias.example.", Rrtype: mdns.TypeCNAME, Class: mdns.ClassINET, Ttl: 60}, Target: "terminal.example."}}
+		}
 		if query.Question[0].Name == "dual.example." && query.Question[0].Qtype == mdns.TypeAAAA {
 			reply.Answer = []mdns.RR{&mdns.AAAA{
 				Hdr:  mdns.RR_Header{Name: "dual.example.", Rrtype: mdns.TypeAAAA, Class: mdns.ClassINET, Ttl: 10},
@@ -43,20 +46,20 @@ func TestHijackAnswersOnlyWithEdgeIPv6(t *testing.T) {
 	}))
 	defer origin.Close()
 
-	rules := []domain.Rule{{Domain: "dual.example", Mode: domain.ModeHijack}, {Domain: "v4.example", Mode: domain.ModeHijack}}
+	rules := []domain.Rule{{Domain: "dual.example", Mode: domain.ModeHijack}, {Domain: "v4.example", Mode: domain.ModeHijack}, {Domain: "alias.example", Mode: domain.ModeHijack}}
 	domains, err := domain.NewStore(rules)
 	if err != nil {
 		t.Fatal(err)
 	}
 	leases := allocation.NewStore()
 	leases.ReconcilePolicies(rules)
-	for _, lease := range leases.Poll("edge", 2, 0) {
+	for _, lease := range leases.Poll("edge", 3, 0) {
 		if !leases.ActivateWithGeneration(lease.ID, "edge", "192.0.2.10", lease.Domain, "", 0, "2001:db8::10") {
 			t.Fatal("activate SNI lease")
 		}
 	}
 	agents := agentregistry.NewStore()
-	agents.Upsert("edge", "", agentregistry.Capacity{SNI: 2})
+	agents.Upsert("edge", "", agentregistry.Capacity{SNI: 3})
 	resolver := NewResolver(nil)
 	resolver.SetOriginAgent(origin.URL, "token")
 	handler := NewHandler(resolver, domains, leases, nil, 30, agents)
@@ -67,7 +70,7 @@ func TestHijackAnswersOnlyWithEdgeIPv6(t *testing.T) {
 	}{
 		{"dual.example.", mdns.TypeAAAA, "dual.example.\t10\tIN\tAAAA\t2001:db8::10"},
 		{"dual.example.", mdns.TypeA, "dual.example.\t30\tIN\tA\t192.0.2.10"},
-		{"v4.example.", mdns.TypeAAAA, ""},
+		{"v4.example.", mdns.TypeAAAA, "v4.example.\t30\tIN\tAAAA\t2001:db8::10"},
 	} {
 		req := new(mdns.Msg).SetQuestion(tc.name, tc.qtype)
 		writer := &capturingDNSWriter{}
@@ -79,6 +82,20 @@ func TestHijackAnswersOnlyWithEdgeIPv6(t *testing.T) {
 		if tc.answer == "" && len(got) != 0 || tc.answer != "" && (len(got) != 1 || got[0].String() != tc.answer) {
 			t.Fatalf("unexpected answer for %s/%d: %v", tc.name, tc.qtype, got)
 		}
+	}
+	req := new(mdns.Msg).SetQuestion("alias.example.", mdns.TypeAAAA)
+	writer := &capturingDNSWriter{}
+	handler.ServeDNS(writer, req)
+	if writer.response == nil || writer.response.Rcode != mdns.RcodeSuccess || len(writer.response.Answer) != 2 {
+		t.Fatalf("expected CNAME and synthesized AAAA, got %v", writer.response)
+	}
+	alias, ok := writer.response.Answer[0].(*mdns.CNAME)
+	if !ok || alias.Target != "terminal.example." {
+		t.Fatalf("expected preserved CNAME, got %v", writer.response.Answer)
+	}
+	record, ok := writer.response.Answer[1].(*mdns.AAAA)
+	if !ok || record.Hdr.Name != alias.Target || !record.AAAA.Equal(net.ParseIP("2001:db8::10")) {
+		t.Fatalf("expected synthesized terminal AAAA, got %v", writer.response.Answer)
 	}
 }
 
