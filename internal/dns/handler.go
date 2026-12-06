@@ -261,6 +261,20 @@ func (h *Handler) rewriteHijackAnswer(w mdns.ResponseWriter, req, resp *mdns.Msg
 			answer = append(answer, &mdns.A{Hdr: hdr, A: ip.To4()})
 		}
 	}
+	// A successful upstream NODATA response can still be served by a
+	// dual-stack SNI edge. Preserve the CNAME chain and synthesize only
+	// the terminal AAAA record when a healthy IPv6 allocation exists.
+	if !rewritten && qtype == mdns.TypeAAAA && resp.Rcode == mdns.RcodeSuccess {
+		if ip := h.hijackIP(domainName, qtype); ip != nil {
+			answer = append(answer, &mdns.AAAA{
+				Hdr: mdns.RR_Header{Name: owner, Rrtype: mdns.TypeAAAA, Class: mdns.ClassINET, Ttl: h.ttl},
+				AAAA: ip.To16(),
+			})
+			// The upstream negative proof no longer applies.
+			resp.Ns = nil
+			rewritten = true
+		}
+	}
 	if rewritten {
 		resp.AuthenticatedData = false
 		answer = slices.DeleteFunc(answer, func(rr mdns.RR) bool {
