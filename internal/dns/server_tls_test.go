@@ -86,7 +86,7 @@ func TestDNSOverTLSUsesSourceIPEntitlement(t *testing.T) {
 		{"127.0.0.1", mdns.RcodeSuccess},
 	} {
 		access.Replace(entitlement.Snapshot{Entitlements: []entitlement.Item{{
-			ClientIP: test.source, ExpiresAt: time.Now().Add(time.Minute),
+			ClientIP: test.source, ConnectionMode: "developer", ExpiresAt: time.Now().Add(time.Minute),
 			DataLimitBytes: 2000, RemainingBytes: 1000,
 		}}})
 		reply, _, err := client.Exchange(query, listener.Addr().String())
