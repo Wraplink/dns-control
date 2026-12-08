@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"sync/atomic"
+	"sync"
 	"strings"
 	"time"
 
@@ -37,6 +38,8 @@ type Resolver struct {
 	originAgentToken string
 	gamingEdges      []string
 	gamingNext       atomic.Uint64
+	gamingHealthMu sync.Mutex
+	gamingRetryAfter map[string]time.Time
 	httpClient       *http.Client
 }
 
@@ -133,6 +136,19 @@ func (r *Resolver) ResolveGaming(ctx context.Context, req *mdns.Msg) (*mdns.Msg,
 	if len(endpoints) == 0 {
 		return nil, fmt.Errorf("no configured gaming DNS edge")
 	}
+	// Prefer recently responsive edges, but probe all if every edge is cooling down.
+	r.gamingHealthMu.Lock()
+	healthy := make([]string, 0, len(endpoints))
+	now := time.Now()
+	for _, endpoint := range endpoints {
+		if !now.Before(r.gamingRetryAfter[endpoint]) {
+			healthy = append(healthy, endpoint)
+		}
+	}
+	r.gamingHealthMu.Unlock()
+	if len(healthy) > 0 {
+		endpoints = healthy
+	}
 	start := int((r.gamingNext.Add(1) - 1) % uint64(len(endpoints)))
 	for i := range endpoints {
 		endpoint := endpoints[(start+i)%len(endpoints)]
@@ -147,7 +163,18 @@ func (r *Resolver) ResolveGaming(ctx context.Context, req *mdns.Msg) (*mdns.Msg,
 		resp, err := r.resolveEdge(attempt, req, endpoint)
 		cancel()
 		if err == nil && resp.Rcode != mdns.RcodeServerFailure && resp.Rcode != mdns.RcodeRefused {
+			r.gamingHealthMu.Lock()
+			delete(r.gamingRetryAfter, endpoint)
+			r.gamingHealthMu.Unlock()
 			return resp, nil
+		}
+		if ctx.Err() == nil {
+			r.gamingHealthMu.Lock()
+			if r.gamingRetryAfter == nil {
+				r.gamingRetryAfter = make(map[string]time.Time)
+			}
+			r.gamingRetryAfter[endpoint] = time.Now().Add(10 * time.Second)
+			r.gamingHealthMu.Unlock()
 		}
 	}
 	return nil, fmt.Errorf("no available gaming DNS edge")
