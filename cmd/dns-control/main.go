@@ -140,6 +140,7 @@ func main() {
 		resolver.SetOriginAgent(cfg.DNS.OriginAgentURL, cfg.DNS.OriginAgentToken)
 		log.Printf("dns: agent origin resolution enabled url=%s", cfg.DNS.OriginAgentURL)
 	}
+	resolver.SetGamingEdges(cfg.DNS.GamingEdgeURLs, cfg.DNS.OriginAgentToken)
 	dnsHandler := dns.NewHandler(
 		resolver,
 		domainStore,
