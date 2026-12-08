@@ -61,10 +61,13 @@ func (s *Store) Replace(snapshot Snapshot) {
 			continue
 		}
 		item.ClientIP = ip
-		if item.ConnectionMode == "" {
-			item.ConnectionMode = "smart" // legacy backend snapshots
+		switch item.ConnectionMode {
+		case "", "smart":
+			item.ConnectionMode = "gaming"
+		case "streaming":
+			item.ConnectionMode = "developer"
 		}
-		if item.ConnectionMode != "smart" && item.ConnectionMode != "gaming" && item.ConnectionMode != "streaming" {
+		if item.ConnectionMode != "gaming" && item.ConnectionMode != "developer" {
 			continue // reject invalid policy modes rather than apply the wrong rule
 		}
 		if conflicted[ip] {
