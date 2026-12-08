@@ -143,7 +143,30 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 		return
 	case mdns.TypeA, mdns.TypeAAAA:
 	default:
-		h.handleNormal(w, req)
+		if h.resolver == nil {
+			h.serverFailure(w, req)
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		resp, err := h.resolver.ResolveGaming(ctx, req)
+		if err != nil {
+			h.serverFailure(w, req)
+			return
+		}
+		// Remove address glue and service hints that could bypass edge routing.
+		filter := func(rr mdns.RR) bool {
+			switch rr.Header().Rrtype {
+			case mdns.TypeA, mdns.TypeAAAA, mdns.TypeHTTPS, mdns.TypeSVCB, mdns.TypeRRSIG, mdns.TypeNSEC, mdns.TypeNSEC3:
+				return true
+			}
+			return false
+		}
+		resp.Answer = slices.DeleteFunc(resp.Answer, filter)
+		resp.Ns = slices.DeleteFunc(resp.Ns, filter)
+		resp.Extra = slices.DeleteFunc(resp.Extra, filter)
+		resp.AuthenticatedData = false
+		h.writeForwardedResponse(w, req, resp)
 		return
 	}
 	if h.resolver == nil || h.agents == nil {
@@ -162,6 +185,33 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 		resp.SetRcode(req, origin.Rcode)
 		h.writeForwardedResponse(w, req, resp)
 		return
+	}
+	// Do not invent addresses for nonexistent or addressless names.
+	hasAddress := func(msg *mdns.Msg) bool {
+		for _, rr := range msg.Answer {
+			switch rr.(type) {
+			case *mdns.A, *mdns.AAAA:
+				return true
+			}
+		}
+		return false
+	}
+	if !hasAddress(origin) {
+		alternate := req.Copy()
+		if q.Qtype == mdns.TypeAAAA {
+			alternate.Question[0].Qtype = mdns.TypeA
+		} else {
+			alternate.Question[0].Qtype = mdns.TypeAAAA
+		}
+		other, err := h.resolver.ResolveGaming(ctx, alternate)
+		if err != nil {
+			h.serverFailure(w, req)
+			return
+		}
+		if other.Rcode != mdns.RcodeSuccess || !hasAddress(other) {
+			h.writeAddressResponse(w, req, nil)
+			return
+		}
 	}
 	var ips []net.IP
 	seen := make(map[string]bool)
