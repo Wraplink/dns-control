@@ -31,6 +31,7 @@ type DNSConfig struct {
 	ParentToken          string   `yaml:"parent_token"`
 	OriginAgentURL       string   `yaml:"origin_agent_url"`
 	OriginAgentToken     string   `yaml:"origin_agent_token"`
+	GamingEdgeURLs       []string `yaml:"gaming_edge_urls"`
 }
 
 type APIConfig struct {
@@ -144,8 +145,19 @@ func (c Config) Validate() error {
 		if c.DNS.OriginAgentToken != "" && len(c.DNS.OriginAgentToken) < 32 {
 			return fmt.Errorf("dns.origin_agent_token must contain at least 32 characters")
 		}
-	} else if c.DNS.OriginAgentToken != "" {
+	} else if c.DNS.OriginAgentToken != "" && len(c.DNS.GamingEdgeURLs) == 0 {
 		return fmt.Errorf("dns.origin_agent_token requires dns.origin_agent_url")
+	}
+	if len(c.DNS.GamingEdgeURLs) > 0 {
+		if len(c.DNS.OriginAgentToken) < 32 {
+			return fmt.Errorf("gaming edge DNS requires an origin agent token of at least 32 characters")
+		}
+		for _, endpoint := range c.DNS.GamingEdgeURLs {
+			u, err := url.Parse(endpoint)
+			if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
+				return fmt.Errorf("gaming edge URL must be an HTTPS origin")
+			}
+		}
 	}
 	if c.DNS.TTL == 0 {
 		return fmt.Errorf("dns.ttl must be greater than zero")
