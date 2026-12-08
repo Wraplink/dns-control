@@ -285,10 +285,17 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 
 	entitlementRevision, grants := h.entitlementDelta(req.EntitlementRevision)
 	entitlementEnforced := h.entitlements != nil
+	blockedDomains := make([]string, 0)
+	for _, rule := range h.domains.List() {
+		if rule.Mode == domain.ModeBlock {
+			blockedDomains = append(blockedDomains, rule.Domain)
+		}
+	}
 
 	_, registered := h.agents.Touch(req.AgentID)
 	if !registered {
 		writeJSON(w, http.StatusOK, HeartbeatResponse{
+			BlockedDomains:      blockedDomains,
 			OK:                  true,
 			Registered:          false,
 			Revision:            h.allocations.Revision(),
@@ -305,6 +312,7 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 		releases = h.allocations.Heartbeat(req.AgentID, req.LeaseIDs)
 	}
 	writeJSON(w, http.StatusOK, HeartbeatResponse{
+		BlockedDomains:      blockedDomains,
 		OK:                  true,
 		Registered:          true,
 		Revision:            h.allocations.Revision(),
