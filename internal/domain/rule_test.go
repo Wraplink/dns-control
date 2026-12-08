@@ -116,7 +116,7 @@ func TestConnectionModeMatching(t *testing.T) {
 		{"smart", true},
 		{"gaming", true},
 		{"streaming", false},
-		{"", true}, // legacy entitlement treated as smart
+		{"", true}, // legacy entitlement treated as gaming
 		{"invalid", false},
 	} {
 		if got := gaming.AppliesTo(tc.mode); got != tc.want {
@@ -128,7 +128,7 @@ func TestConnectionModeMatching(t *testing.T) {
 	}
 }
 
-func TestSmartOnlyPolicyLoadsAndMatches(t *testing.T) {
+func TestLegacySmartPolicyMigratesToGaming(t *testing.T) {
 	store, err := NewStore([]Rule{{
 		Domain:          "example.com",
 		Mode:            ModeBlock,
@@ -138,8 +138,8 @@ func TestSmartOnlyPolicyLoadsAndMatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	rule, ok := store.Match("example.com")
-	if !ok || !rule.AppliesTo("smart") || rule.AppliesTo("gaming") || rule.AppliesTo("streaming") {
-		t.Fatalf("unexpected Smart-only policy: %+v, matched=%t", rule, ok)
+	if !ok || !rule.AppliesTo("smart") || !rule.AppliesTo("gaming") || rule.AppliesTo("streaming") {
+		t.Fatalf("unexpected migrated Gaming policy: %+v, matched=%t", rule, ok)
 	}
 }
 
