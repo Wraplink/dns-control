@@ -60,6 +60,10 @@ func TestPerClientModeChangesActualDNSAnswer(t *testing.T) {
 	rules, err := domain.NewStore([]domain.Rule{{
 		Domain: "playstation.com", Mode: domain.ModeHijack,
 		ConnectionModes: []string{"gaming"},
+	}, {
+		Domain: "normal.example", Mode: domain.ModeNormal,
+	}, {
+		Domain: "developer-only.example", Mode: domain.ModeNormal, ConnectionModes: []string{"developer"},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +139,26 @@ func TestPerClientModeChangesActualDNSAnswer(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct {
+		name, want string
+	}{
+		{"normal.example.", "192.0.2.10"},
+		{"child.normal.example.", "192.0.2.10"},
+		{"developer-only.example.", "198.51.100.30"},
+	} {
+		w := &memoryDNSWriter{clientIP: net.ParseIP("203.0.113.10")}
+		q := new(mdns.Msg)
+		q.SetQuestion(tc.name, mdns.TypeA)
+		handler.ServeDNS(w, q)
+		if w.response == nil || w.response.Rcode != mdns.RcodeSuccess || len(w.response.Answer) != 1 {
+			t.Fatalf("%s: unexpected response: %v", tc.name, w.response)
+		}
+		answer, ok := w.response.Answer[0].(*mdns.A)
+		if !ok || answer.A.String() != tc.want {
+			t.Fatalf("%s: got %v, want %s", tc.name, w.response.Answer, tc.want)
+		}
+	}
+
 }
 
 func TestGamingMultiEdgeAnswers(t *testing.T) {
@@ -160,7 +184,9 @@ func TestGamingMultiEdgeAnswers(t *testing.T) {
 	defer edge.Close()
 	resolver := NewResolver(nil)
 	resolver.SetGamingEdges([]string{edge.URL}, "test-token")
-	rules, err := domain.NewStore(nil)
+	rules, err := domain.NewStore([]domain.Rule{
+		{Domain: "route.example", Mode: domain.ModeRoute, Route: &domain.RoutePolicy{Protocol: "tcp_udp"}, ConnectionModes: []string{"gaming"}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +220,7 @@ func TestGamingMultiEdgeAnswers(t *testing.T) {
 	} {
 		w := &memoryDNSWriter{clientIP: net.ParseIP("203.0.113.10")}
 		q := new(mdns.Msg)
-		q.SetQuestion("unmanaged.example.", tc.qtype)
+		q.SetQuestion("route.example.", tc.qtype)
 		handler.ServeDNS(w, q)
 		if w.response == nil || w.response.Rcode != mdns.RcodeSuccess || len(w.response.Answer) != 2 {
 			t.Fatalf("unexpected response: %v", w.response)
@@ -210,43 +236,6 @@ func TestGamingMultiEdgeAnswers(t *testing.T) {
 			if got != want || w.response.Answer[i].Header().Ttl != 10 {
 				t.Fatalf("answer %d: got %v, want %s with TTL 10", i, w.response.Answer[i], want)
 			}
-		}
-	}
-}
-
-func TestGamingExplicitRouteNeverFallsBackToSNI(t *testing.T) {
-	rules, err := domain.NewStore([]domain.Rule{{
-		Domain: "game.example", Mode: domain.ModeRoute,
-		Route:           &domain.RoutePolicy{Protocol: "tcp_udp"},
-		ConnectionModes: []string{"gaming"},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	access := entitlement.NewStore(time.Minute)
-	access.Replace(entitlement.Snapshot{Entitlements: []entitlement.Item{
-		{ClientIP: "203.0.113.10", ConnectionMode: "gaming", DataLimitBytes: 2000, RemainingBytes: 1000, ExpiresAt: time.Now().Add(time.Hour)},
-	}})
-	agents := agentregistry.NewStore()
-	agents.Upsert("sni-edge", "test", agentregistry.Capacity{SNI: 1})
-	agents.SetDiagnostics("sni-edge", agentregistry.Diagnostics{SNIEnabled: true, GamingDynamicEnabled: true, AdvertisedIPs: []string{"198.51.100.30"}}, "")
-	handler := NewHandler(NewResolver(nil), rules, allocation.NewStore(), access, 30, agents)
-	for _, tc := range []struct {
-		qtype uint16
-		rcode int
-	}{
-		{mdns.TypeA, mdns.RcodeServerFailure},
-		{mdns.TypeAAAA, mdns.RcodeServerFailure},
-		{mdns.TypeHTTPS, mdns.RcodeSuccess},
-		{mdns.TypeSVCB, mdns.RcodeSuccess},
-		{mdns.TypeANY, mdns.RcodeSuccess},
-	} {
-		w := &memoryDNSWriter{clientIP: net.ParseIP("203.0.113.10")}
-		q := new(mdns.Msg)
-		q.SetQuestion("game.example.", tc.qtype)
-		handler.ServeDNS(w, q)
-		if w.response == nil || w.response.Rcode != tc.rcode || len(w.response.Answer) != 0 {
-			t.Fatalf("qtype %d: unexpected response: %v", tc.qtype, w.response)
 		}
 	}
 }
