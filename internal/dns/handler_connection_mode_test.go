@@ -250,3 +250,37 @@ func TestGamingExplicitRouteNeverFallsBackToSNI(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockOverridesAllConnectionModes(t *testing.T) {
+	rules, err := domain.NewStore([]domain.Rule{{
+		Domain: "blocked.example", Mode: domain.ModeBlock,
+		ConnectionModes: []string{"developer"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := entitlement.NewStore(time.Minute)
+	access.Replace(entitlement.Snapshot{Entitlements: []entitlement.Item{
+		{ClientIP: "203.0.113.10", ConnectionMode: "gaming", DataLimitBytes: 2000, RemainingBytes: 1000, ExpiresAt: time.Now().Add(time.Hour)},
+		{ClientIP: "203.0.113.11", ConnectionMode: "developer", DataLimitBytes: 2000, RemainingBytes: 1000, ExpiresAt: time.Now().Add(time.Hour)},
+	}})
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("blocked query reached upstream")
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer edge.Close()
+	resolver := NewResolver(nil)
+	resolver.SetGamingEdges([]string{edge.URL}, "test-token")
+	handler := NewHandler(resolver, rules, allocation.NewStore(), access, 30, agentregistry.NewStore())
+	for _, client := range []string{"203.0.113.10", "203.0.113.11"} {
+		for _, qtype := range []uint16{mdns.TypeA, mdns.TypeAAAA, mdns.TypeHTTPS, mdns.TypeSVCB, mdns.TypeANY, mdns.TypeTXT, mdns.TypeCNAME} {
+			w := &memoryDNSWriter{clientIP: net.ParseIP(client)}
+			q := new(mdns.Msg)
+			q.SetQuestion("blocked.example.", qtype)
+			handler.ServeDNS(w, q)
+			if w.response == nil || w.response.Rcode != mdns.RcodeRefused || len(w.response.Answer) != 0 || len(w.response.Extra) != 0 {
+				t.Fatalf("client %s qtype %d: expected empty REFUSED, got %v", client, qtype, w.response)
+			}
+		}
+	}
+}
