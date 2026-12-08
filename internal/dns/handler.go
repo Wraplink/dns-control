@@ -245,6 +245,9 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 			if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || (ip.To4() != nil) != (q.Qtype == mdns.TypeA) || seen[ip.String()] {
 				continue
 			}
+			if h.allocations != nil && h.allocations.IsRouteIP(ip.String()) {
+				continue
+			}
 			seen[ip.String()] = true
 			ips = append(ips, ip)
 		}
