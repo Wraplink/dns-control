@@ -81,6 +81,21 @@ func Load(filename string) (Config, error) {
 		return Config{}, fmt.Errorf("parse config %q: %w", filename, err)
 	}
 
+	if raw, ok := os.LookupEnv("DNS_GAMING_EDGE_URLS"); ok && strings.TrimSpace(raw) != "" {
+		cfg.DNS.GamingEdgeURLs = nil
+		seen := make(map[string]bool)
+		for _, endpoint := range strings.Split(raw, ",") {
+			endpoint = strings.TrimSpace(endpoint)
+			if endpoint == "" {
+				return Config{}, fmt.Errorf("DNS_GAMING_EDGE_URLS contains an empty endpoint")
+			}
+			if !seen[endpoint] {
+				cfg.DNS.GamingEdgeURLs = append(cfg.DNS.GamingEdgeURLs, endpoint)
+				seen[endpoint] = true
+			}
+		}
+	}
+
 	cfg.Backend.URL = strings.TrimRight(strings.TrimSpace(cfg.Backend.URL), "/")
 	cfg.Backend.ControlKey = strings.TrimSpace(cfg.Backend.ControlKey)
 	cfg.Node.ID = strings.TrimSpace(cfg.Node.ID)
