@@ -74,7 +74,7 @@ func main() {
 		}()
 		log.Printf("shared allocation synchronization enabled interval=5s max_stale=15s")
 	}
-	syncStatus := &api.DomainSyncStatus{Enabled: cfg.Backend.Enabled() && cfg.Node.Enabled()}
+	syncStatus := &api.DomainSyncStatus{Enabled: cfg.Backend.Enabled() && cfg.Node.Enabled(), MaxAge: 2*cfg.Node.RegisterInterval + 20*time.Second}
 
 	var entitlementStore *entitlement.Store
 	if cfg.Backend.Enabled() {
