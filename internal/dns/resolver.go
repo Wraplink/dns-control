@@ -36,11 +36,28 @@ type Resolver struct {
 	parentToken      string
 	originAgentURL   string
 	originAgentToken string
-	gamingEdges      []string
-	gamingNext       atomic.Uint64
-	gamingHealthMu   sync.Mutex
-	gamingRetryAfter map[string]time.Time
+	originPool       edgePool
+	gamingPool       edgePool
 	httpClient       *http.Client
+}
+
+type edgePool struct {
+	endpoints  []string
+	next       atomic.Uint64
+	mu         sync.Mutex
+	retryAfter map[string]time.Time
+}
+
+func (p *edgePool) configure(endpoints []string) {
+	p.endpoints = nil
+	seen := make(map[string]bool)
+	for _, endpoint := range endpoints {
+		endpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
+		if endpoint != "" && !seen[endpoint] {
+			p.endpoints = append(p.endpoints, endpoint)
+			seen[endpoint] = true
+		}
+	}
 }
 
 func NewResolver(upstreams []string) *Resolver {
@@ -62,9 +79,10 @@ func (r *Resolver) SetParent(url, token string) {
 
 // SetOriginAgent enables authenticated agent-based DNS resolution for origin
 // management lookups and ordinary client queries that are not overridden by a
-// managed domain policy. When configured, the agent is the sole upstream.
+// managed domain policy. When configured, the configured pool is the sole upstream.
 func (r *Resolver) SetOriginAgent(url, token string) {
-	r.originAgentURL = strings.TrimRight(strings.TrimSpace(url), "/")
+	r.originAgentURL = strings.TrimSpace(url)
+	r.originPool.configure(strings.Split(url, ","))
 	r.originAgentToken = token
 }
 
@@ -75,7 +93,7 @@ func (r *Resolver) ResolveOrigin(ctx context.Context, req *mdns.Msg) (*mdns.Msg,
 	if r.originAgentURL == "" {
 		return r.ResolveContext(ctx, req)
 	}
-	return r.resolveEdge(ctx, req, r.originAgentURL)
+	return r.resolvePool(ctx, req, &r.originPool)
 }
 
 // resolveEdge sends a DNS wire request to one authenticated edge.
@@ -118,38 +136,39 @@ func (r *Resolver) resolveEdge(ctx context.Context, req *mdns.Msg, endpoint stri
 // SetGamingEdges configures trusted edge endpoints before serving requests.
 func (r *Resolver) SetGamingEdges(endpoints []string, token string) {
 	r.originAgentToken = token
-	r.gamingEdges = nil
-	for _, endpoint := range endpoints {
-		endpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
-		if endpoint != "" {
-			r.gamingEdges = append(r.gamingEdges, endpoint)
-		}
-	}
+	r.gamingPool.configure(endpoints)
 }
 
 // ResolveGaming never falls back to local or parent DNS.
 func (r *Resolver) ResolveGaming(ctx context.Context, req *mdns.Msg) (*mdns.Msg, error) {
-	endpoints := r.gamingEdges
-	if len(endpoints) == 0 && r.originAgentURL != "" {
-		endpoints = []string{r.originAgentURL}
+	pool := &r.gamingPool
+	if len(pool.endpoints) == 0 {
+		pool = &r.originPool
 	}
+	return r.resolvePool(ctx, req, pool)
+}
+
+func (r *Resolver) resolvePool(ctx context.Context, req *mdns.Msg, pool *edgePool) (*mdns.Msg, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	endpoints := pool.endpoints
 	if len(endpoints) == 0 {
-		return nil, fmt.Errorf("no configured gaming DNS edge")
+		return nil, fmt.Errorf("no configured origin DNS edge")
 	}
 	// Prefer recently responsive edges, but probe all if every edge is cooling down.
-	r.gamingHealthMu.Lock()
+	pool.mu.Lock()
 	healthy := make([]string, 0, len(endpoints))
 	now := time.Now()
 	for _, endpoint := range endpoints {
-		if !now.Before(r.gamingRetryAfter[endpoint]) {
+		if !now.Before(pool.retryAfter[endpoint]) {
 			healthy = append(healthy, endpoint)
 		}
 	}
-	r.gamingHealthMu.Unlock()
+	pool.mu.Unlock()
 	if len(healthy) > 0 {
 		endpoints = healthy
 	}
-	start := int((r.gamingNext.Add(1) - 1) % uint64(len(endpoints)))
+	start := int((pool.next.Add(1) - 1) % uint64(len(endpoints)))
 	for i := range endpoints {
 		endpoint := endpoints[(start+i)%len(endpoints)]
 		if ctx.Err() != nil {
@@ -163,21 +182,21 @@ func (r *Resolver) ResolveGaming(ctx context.Context, req *mdns.Msg) (*mdns.Msg,
 		resp, err := r.resolveEdge(attempt, req, endpoint)
 		cancel()
 		if err == nil && resp.Rcode != mdns.RcodeServerFailure && resp.Rcode != mdns.RcodeRefused {
-			r.gamingHealthMu.Lock()
-			delete(r.gamingRetryAfter, endpoint)
-			r.gamingHealthMu.Unlock()
+			pool.mu.Lock()
+			delete(pool.retryAfter, endpoint)
+			pool.mu.Unlock()
 			return resp, nil
 		}
 		if ctx.Err() == nil {
-			r.gamingHealthMu.Lock()
-			if r.gamingRetryAfter == nil {
-				r.gamingRetryAfter = make(map[string]time.Time)
+			pool.mu.Lock()
+			if pool.retryAfter == nil {
+				pool.retryAfter = make(map[string]time.Time)
 			}
-			r.gamingRetryAfter[endpoint] = time.Now().Add(10 * time.Second)
-			r.gamingHealthMu.Unlock()
+			pool.retryAfter[endpoint] = time.Now().Add(10 * time.Second)
+			pool.mu.Unlock()
 		}
 	}
-	return nil, fmt.Errorf("no available gaming DNS edge")
+	return nil, fmt.Errorf("no available origin DNS edge")
 }
 
 func (r *Resolver) resolveParent(ctx context.Context, req *mdns.Msg) (*mdns.Msg, error) {
@@ -224,7 +243,7 @@ func (r *Resolver) Resolve(req *mdns.Msg) (*mdns.Msg, error) {
 
 func (r *Resolver) ResolveContext(ctx context.Context, req *mdns.Msg) (*mdns.Msg, error) {
 	// The DNS handler applies managed domain policies and client entitlements
-	// before reaching this fallback resolver. Keep the agent as the single
+	// before reaching this fallback resolver. Keep the agent pool as the sole
 	// upstream when configured; never bypass it on transport failures.
 	if r.originAgentURL != "" {
 		return r.ResolveOrigin(ctx, req)
