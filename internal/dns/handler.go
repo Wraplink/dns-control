@@ -28,6 +28,7 @@ type Handler struct {
 	ttl                  uint32
 	agentMaxAge          time.Duration
 	allowLoopbackQueries bool
+	policiesAvailable    func() bool
 }
 
 func NewHandler(
@@ -57,6 +58,11 @@ func (h *Handler) SetAllowLoopbackQueries(enabled bool) {
 	h.allowLoopbackQueries = enabled
 }
 
+// SetPolicyAvailability installs the authoritative policy freshness guard before serving.
+func (h *Handler) SetPolicyAvailability(available func() bool) {
+	h.policiesAvailable = available
+}
+
 func (h *Handler) ServeDNS(
 	w mdns.ResponseWriter,
 	req *mdns.Msg,
@@ -79,6 +85,12 @@ func (h *Handler) ServeDNS(
 			_ = w.WriteMsg(resp)
 			return
 		}
+	}
+
+	if h.policiesAvailable != nil && !h.policiesAvailable() {
+		setResolutionMode(w, "policy_unavailable")
+		h.serverFailure(w, req)
+		return
 	}
 
 	question := req.Question[0]
