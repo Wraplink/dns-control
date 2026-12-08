@@ -316,7 +316,6 @@ func TestBlockedCNAMEAnswer(t *testing.T) {
 	}
 }
 
-
 func TestPolicyAvailabilityFailsClosedAndRecovers(t *testing.T) {
 	rules, err := domain.NewStore([]domain.Rule{
 		{Domain: "blocked.example", Mode: domain.ModeBlock},
