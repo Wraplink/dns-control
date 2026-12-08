@@ -133,10 +133,9 @@ func (h *Handler) resolveClient(w mdns.ResponseWriter, req *mdns.Msg) (*mdns.Msg
 		return nil, fmt.Errorf("DNS resolver unavailable")
 	}
 	if h.gamingClient(w) {
-		if h.resolver.originAgentURL == "" {
-			return nil, fmt.Errorf("gaming DNS requires an edge resolver")
-		}
-		return h.resolver.ResolveOrigin(context.Background(), req)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return h.resolver.ResolveGaming(ctx, req)
 	}
 	return h.resolver.Resolve(req)
 }
