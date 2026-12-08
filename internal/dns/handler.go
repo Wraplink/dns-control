@@ -237,7 +237,7 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 	var ips []net.IP
 	seen := make(map[string]bool)
 	for _, agent := range h.agents.List() {
-		if !agent.Diagnostics.SNIEnabled || !h.healthyAgent(agent.ID, allocation.TypeSNI) {
+		if !agent.Diagnostics.SNIEnabled || !agent.Diagnostics.GamingDynamicEnabled || !h.healthyAgent(agent.ID, allocation.TypeSNI) {
 			continue
 		}
 		for _, address := range agent.Diagnostics.AdvertisedIPs {
