@@ -2,6 +2,9 @@ package dns
 
 import (
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"io"
 	"testing"
 	"time"
 
@@ -79,7 +82,28 @@ func TestPerClientModeChangesActualDNSAnswer(t *testing.T) {
 
 	agents := agentregistry.NewStore()
 	agents.Upsert("test-edge", "test", agentregistry.Capacity{SNI: 1})
-	handler := NewHandler(NewResolver([]string{packetConn.LocalAddr().String()}), rules, leases, access, 30, agents)
+	agents.SetDiagnostics("test-edge", agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.30"}}, "")
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wire, err := io.ReadAll(r.Body)
+		var q mdns.Msg
+		if err != nil || q.Unpack(wire) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		m := new(mdns.Msg)
+		m.SetReply(&q)
+		m.Answer = []mdns.RR{&mdns.A{Hdr: mdns.RR_Header{Name: q.Question[0].Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 30}, A: net.ParseIP("192.0.2.10")}}
+		payload, err := m.Pack()
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer edge.Close()
+	resolver := NewResolver([]string{packetConn.LocalAddr().String()})
+	resolver.SetGamingEdges([]string{edge.URL}, "test-token")
+	handler := NewHandler(resolver, rules, leases, access, 30, agents)
 	for _, tc := range []struct {
 		client, want string
 	}{
@@ -94,7 +118,7 @@ func TestPerClientModeChangesActualDNSAnswer(t *testing.T) {
 		t.Run(tc.client, func(t *testing.T) {
 			w := &memoryDNSWriter{clientIP: net.ParseIP(tc.client)}
 			q := new(mdns.Msg)
-			q.SetQuestion("playstation.com.", mdns.TypeA)
+			q.SetQuestion("unmanaged.example.", mdns.TypeA)
 			handler.ServeDNS(w, q)
 			if tc.want == "" {
 				if w.response == nil || w.response.Rcode != mdns.RcodeRefused {
