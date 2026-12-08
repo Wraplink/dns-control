@@ -7,7 +7,7 @@ import (
 )
 
 // ConnectionModes scopes managed rules per client. Empty means all modes.
-// Smart always preserves legacy managed DNS policy behavior.
+// Legacy connection modes are normalized during policy migration.
 type Rule struct {
 	Domain          string           `yaml:"domain" json:"domain"`
 	Mode            Mode             `yaml:"mode" json:"mode"`
@@ -35,7 +35,7 @@ func (r Rule) Normalize() Rule {
 	r.Domain = normalizeDomain(r.Domain)
 	r.SpecificIP = strings.TrimSpace(r.SpecificIP)
 	for i, mode := range r.ConnectionModes {
-		r.ConnectionModes[i] = strings.ToLower(strings.TrimSpace(mode))
+		r.ConnectionModes[i] = canonicalConnectionMode(strings.ToLower(strings.TrimSpace(mode)))
 	}
 
 	if r.Route != nil {
@@ -62,8 +62,8 @@ func (r Rule) Validate() error {
 	}
 
 	for _, mode := range r.ConnectionModes {
-		if mode != "smart" && mode != "gaming" && mode != "streaming" {
-			return fmt.Errorf("invalid connection_mode %q for domain %q (use smart, gaming, or streaming)", mode, r.Domain)
+		if canonicalConnectionMode(mode) != "gaming" && canonicalConnectionMode(mode) != "developer" {
+			return fmt.Errorf("invalid connection_mode %q for domain %q (use gaming or developer)", mode, r.Domain)
 		}
 	}
 
@@ -138,27 +138,31 @@ func (r Rule) Validate() error {
 }
 
 // AppliesTo reports whether a managed rule should affect the requesting user.
-// Smart applies all rules. Unscoped rules apply to all modes.
-// A rule tagged only smart is excluded from Gaming and Streaming.
 func (r Rule) AppliesTo(connectionMode string) bool {
-	if connectionMode == "" {
-		connectionMode = "smart" // backward compatible snapshots
-	}
-	if connectionMode == "smart" {
-		return true
-	}
-	if connectionMode != "gaming" && connectionMode != "streaming" {
+	connectionMode = canonicalConnectionMode(connectionMode)
+	if connectionMode != "gaming" && connectionMode != "developer" {
 		return false
 	}
 	if len(r.ConnectionModes) == 0 {
 		return true
 	}
 	for _, mode := range r.ConnectionModes {
-		if mode == connectionMode {
+		if canonicalConnectionMode(mode) == connectionMode {
 			return true
 		}
 	}
 	return false
+}
+
+func canonicalConnectionMode(mode string) string {
+	switch mode {
+	case "", "smart":
+		return "gaming"
+	case "streaming":
+		return "developer"
+	default:
+		return mode
+	}
 }
 
 func normalizeDomain(value string) string {
