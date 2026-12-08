@@ -330,7 +330,30 @@ func TestPolicyAvailabilityFailsClosedAndRecovers(t *testing.T) {
 		{ClientIP: "203.0.113.10", ConnectionMode: "gaming", DataLimitBytes: 2000, RemainingBytes: 1000, ExpiresAt: time.Now().Add(time.Hour)},
 		{ClientIP: "203.0.113.11", ConnectionMode: "developer", DataLimitBytes: 2000, RemainingBytes: 1000, ExpiresAt: time.Now().Add(time.Hour)},
 	}})
-	h := NewHandler(nil, rules, allocation.NewStore(), access, 30)
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wire, err := io.ReadAll(r.Body)
+		var q mdns.Msg
+		if err != nil || q.Unpack(wire) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		m := new(mdns.Msg)
+		m.SetReply(&q)
+		m.Answer = []mdns.RR{&mdns.A{Hdr: mdns.RR_Header{Name: q.Question[0].Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 30}, A: net.ParseIP("192.0.2.10")}}
+		payload, err := m.Pack()
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer edge.Close()
+	resolver := NewResolver(nil)
+	resolver.SetGamingEdges([]string{edge.URL}, "test-token")
+	agents := agentregistry.NewStore()
+	agents.Upsert("test-edge", "test", agentregistry.Capacity{SNI: 1})
+	agents.SetDiagnostics("test-edge", agentregistry.Diagnostics{SNIEnabled: true, GamingDynamicEnabled: true, AdvertisedIPs: []string{"198.51.100.30"}}, "")
+	h := NewHandler(resolver, rules, allocation.NewStore(), access, 30, agents)
 	available := false
 	h.SetPolicyAvailability(func() bool { return available })
 	check := func(ip, name string, want int) *mdns.Msg {
@@ -358,5 +381,13 @@ func TestPolicyAvailabilityFailsClosedAndRecovers(t *testing.T) {
 	}
 	if resp := check("203.0.113.11", "allowed.example.", mdns.RcodeSuccess); len(resp.Answer) != 1 {
 		t.Fatal("developer resolution did not recover")
+	}
+	resp := check("203.0.113.10", "allowed.example.", mdns.RcodeSuccess)
+	if len(resp.Answer) != 1 {
+		t.Fatalf("gaming resolution did not recover: %v", resp.Answer)
+	}
+	answer, ok := resp.Answer[0].(*mdns.A)
+	if !ok || answer.A.String() != "198.51.100.30" {
+		t.Fatalf("gaming recovery must return edge address: %v", resp.Answer)
 	}
 }
