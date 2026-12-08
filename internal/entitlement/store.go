@@ -27,6 +27,7 @@ type Snapshot struct {
 }
 
 type Grant struct {
+	ConnectionMode string    `json:"connectionMode"`
 	EntitlementID  string    `json:"entitlementId"`
 	SubscriptionID string    `json:"subscriptionId"`
 	ClientIP       string    `json:"clientIp"`
@@ -73,7 +74,7 @@ func (s *Store) Replace(snapshot Snapshot) {
 		if conflicted[ip] {
 			continue
 		}
-		if previous, exists := items[ip]; exists && (previous.EntitlementID != item.EntitlementID || previous.UserID != item.UserID || previous.SubscriptionID != item.SubscriptionID) {
+		if previous, exists := items[ip]; exists && (previous.EntitlementID != item.EntitlementID || previous.UserID != item.UserID || previous.SubscriptionID != item.SubscriptionID || previous.ConnectionMode != item.ConnectionMode) {
 			delete(items, ip)
 			conflicted[ip] = true
 			continue
@@ -139,6 +140,7 @@ func (s *Store) AccessSnapshot() (uint64, []Grant) {
 			continue
 		}
 		result = append(result, Grant{
+			ConnectionMode: item.ConnectionMode,
 			EntitlementID:  item.EntitlementID,
 			SubscriptionID: item.SubscriptionID,
 			ClientIP:       item.ClientIP,
@@ -189,6 +191,7 @@ func sameAccessSet(a, b map[string]Item) bool {
 		}
 		if left.EntitlementID != right.EntitlementID ||
 			left.SubscriptionID != right.SubscriptionID ||
+			left.ConnectionMode != right.ConnectionMode ||
 			!left.ExpiresAt.Equal(right.ExpiresAt) {
 			return false
 		}
