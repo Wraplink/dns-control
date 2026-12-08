@@ -264,7 +264,7 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 	resp.SetReply(req)
 	resp.RecursionAvailable = true
 	slices.SortFunc(ips, func(a, b net.IP) int { return strings.Compare(a.String(), b.String()) })
-	start := int((h.gamingNext.Add(1)-1)%uint64(len(ips)))
+	start := int((h.gamingNext.Add(1) - 1) % uint64(len(ips)))
 	for i := range ips {
 		ip := ips[(start+i)%len(ips)]
 		hdr := mdns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: q.Qclass, Ttl: min(h.ttl, uint32(10))}
