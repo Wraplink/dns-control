@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sync/atomic"
 	"strings"
 	"time"
 
@@ -34,7 +35,8 @@ type Resolver struct {
 	parentToken      string
 	originAgentURL   string
 	originAgentToken string
-	gamingEdges []string
+	gamingEdges      []string
+	gamingNext       atomic.Uint64
 	httpClient       *http.Client
 }
 
@@ -44,7 +46,7 @@ func NewResolver(upstreams []string) *Resolver {
 			Timeout: 5 * time.Second,
 		},
 		upstreams:  append([]string(nil), upstreams...),
-		httpClient: &http.Client{Timeout: 5 * time.Second},
+		httpClient: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
 
@@ -128,7 +130,12 @@ func (r *Resolver) ResolveGaming(ctx context.Context, req *mdns.Msg) (*mdns.Msg,
 	if len(endpoints) == 0 && r.originAgentURL != "" {
 		endpoints = []string{r.originAgentURL}
 	}
-	for i, endpoint := range endpoints {
+	if len(endpoints) == 0 {
+		return nil, fmt.Errorf("no configured gaming DNS edge")
+	}
+	start := int((r.gamingNext.Add(1) - 1) % uint64(len(endpoints)))
+	for i := range endpoints {
+		endpoint := endpoints[(start+i)%len(endpoints)]
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
