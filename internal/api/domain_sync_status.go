@@ -45,3 +45,15 @@ func (s *DomainSyncStatus) Snapshot() map[string]any {
 		"healthy":          s.Enabled && s.LastSuccess != nil && s.LastError == "",
 	}
 }
+
+
+// PoliciesAvailable prevents failed backend synchronization from renewing edge policy freshness.
+// Static configurations do not depend on backend synchronization.
+func (s *DomainSyncStatus) PoliciesAvailable() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return !s.Enabled || (s.LastSuccess != nil && s.LastError == "")
+}
