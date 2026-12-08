@@ -470,6 +470,14 @@ func (h *Handler) handleRoute(
 	domainName string,
 ) {
 	qtype := req.Question[0].Qtype
+	if len(req.Question) != 1 || req.Question[0].Qclass != mdns.ClassINET {
+		h.serverFailure(w, req)
+		return
+	}
+	if qtype == mdns.TypeHTTPS || qtype == mdns.TypeSVCB || qtype == mdns.TypeANY {
+		h.writeAddressResponse(w, req, nil)
+		return
+	}
 	if h.allocations == nil || (qtype != mdns.TypeA && qtype != mdns.TypeAAAA) {
 		h.serverFailure(w, req)
 		return
