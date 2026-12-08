@@ -163,6 +163,9 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 			h.serverFailure(w, req)
 			return
 		}
+		if h.denyBlockedAlias(w, req, resp) {
+			return
+		}
 		// Remove address glue and service hints that could bypass edge routing.
 		filter := func(rr mdns.RR) bool {
 			switch rr.Header().Rrtype {
@@ -187,6 +190,9 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 	origin, err := h.resolver.ResolveGaming(ctx, req)
 	if err != nil {
 		h.serverFailure(w, req)
+		return
+	}
+	if h.denyBlockedAlias(w, req, origin) {
 		return
 	}
 	if origin.Rcode != mdns.RcodeSuccess {
@@ -236,6 +242,9 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 		other, err := h.resolver.ResolveGaming(ctx, alternate)
 		if err != nil {
 			h.serverFailure(w, req)
+			return
+		}
+		if h.denyBlockedAlias(w, req, other) {
 			return
 		}
 		if other.Rcode != mdns.RcodeSuccess || !hasAddress(other, alternate.Question[0]) {
@@ -321,7 +330,29 @@ func (h *Handler) handleNormal(
 	h.writeForwardedResponse(w, req, resp)
 }
 
+// denyBlockedAlias rejects upstream aliases before their addresses are exposed.
+func (h *Handler) denyBlockedAlias(w mdns.ResponseWriter, req, resp *mdns.Msg) bool {
+	for _, rr := range resp.Answer {
+		alias, ok := rr.(*mdns.CNAME)
+		if !ok {
+			continue
+		}
+		if rule, matched := h.domains.Match(normalizeDomain(alias.Target)); matched && rule.Mode == domain.ModeBlock {
+			setResolutionMode(w, string(domain.ModeBlock))
+			denied := new(mdns.Msg)
+			denied.SetRcode(req, mdns.RcodeRefused)
+			_ = w.WriteMsg(denied)
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Handler) writeForwardedResponse(w mdns.ResponseWriter, req, resp *mdns.Msg) {
+	if h.denyBlockedAlias(w, req, resp) {
+		return
+	}
+
 	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
 		limit := mdns.MinMsgSize
 		if opt := req.IsEdns0(); opt != nil {
@@ -350,6 +381,9 @@ func (h *Handler) handleHijack(
 		if err != nil {
 			log.Printf("dns: agent resolution failed for %q: %v", domainName, err)
 			h.serverFailure(w, req)
+			return
+		}
+		if h.denyBlockedAlias(w, req, resp) {
 			return
 		}
 		if (qtype == mdns.TypeA || qtype == mdns.TypeAAAA) && resp.Rcode == mdns.RcodeSuccess {
