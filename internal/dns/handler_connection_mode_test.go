@@ -82,7 +82,7 @@ func TestPerClientModeChangesActualDNSAnswer(t *testing.T) {
 
 	agents := agentregistry.NewStore()
 	agents.Upsert("test-edge", "test", agentregistry.Capacity{SNI: 1})
-	agents.SetDiagnostics("test-edge", agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.30"}}, "")
+	agents.SetDiagnostics("test-edge", agentregistry.Diagnostics{SNIEnabled: true, GamingDynamicEnabled: true, AdvertisedIPs: []string{"198.51.100.30"}}, "")
 	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wire, err := io.ReadAll(r.Body)
 		var q mdns.Msg
@@ -171,10 +171,10 @@ func TestGamingMultiEdgeAnswers(t *testing.T) {
 	agents := agentregistry.NewStore()
 	now := time.Now()
 	agents.ReplaceSnapshot([]agentregistry.Agent{
-		{ID: "a", Status: agentregistry.StatusOnline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.1", "2001:db8::1", "198.51.100.99"}}},
-		{ID: "b", Status: agentregistry.StatusOnline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.2", "2001:db8::2", "198.51.100.1"}}},
-		{ID: "c", Status: agentregistry.StatusOffline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.3"}}},
-		{ID: "d", Status: agentregistry.StatusOnline, LastSeenAt: now.Add(-time.Hour), Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.4"}}},
+		{ID: "a", Status: agentregistry.StatusOnline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, GamingDynamicEnabled: true, AdvertisedIPs: []string{"198.51.100.1", "2001:db8::1", "198.51.100.99"}}},
+		{ID: "b", Status: agentregistry.StatusOnline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, GamingDynamicEnabled: true, AdvertisedIPs: []string{"198.51.100.2", "2001:db8::2", "198.51.100.1"}}},
+		{ID: "c", Status: agentregistry.StatusOffline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, GamingDynamicEnabled: true, AdvertisedIPs: []string{"198.51.100.3"}}},
+		{ID: "d", Status: agentregistry.StatusOnline, LastSeenAt: now.Add(-time.Hour), Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, GamingDynamicEnabled: true, AdvertisedIPs: []string{"198.51.100.4"}}},
 	})
 	leases := allocation.NewStore()
 	leases.ReconcilePolicies([]domain.Rule{{
@@ -229,7 +229,7 @@ func TestGamingExplicitRouteNeverFallsBackToSNI(t *testing.T) {
 	}})
 	agents := agentregistry.NewStore()
 	agents.Upsert("sni-edge", "test", agentregistry.Capacity{SNI: 1})
-	agents.SetDiagnostics("sni-edge", agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.30"}}, "")
+	agents.SetDiagnostics("sni-edge", agentregistry.Diagnostics{SNIEnabled: true, GamingDynamicEnabled: true, AdvertisedIPs: []string{"198.51.100.30"}}, "")
 	handler := NewHandler(NewResolver(nil), rules, allocation.NewStore(), access, 30, agents)
 	for _, tc := range []struct {
 		qtype uint16
