@@ -9,12 +9,13 @@ import (
 // A successful fetch is not proof of DNS resolution or edge-agent provisioning.
 type DomainSyncStatus struct {
 	mu              sync.RWMutex
-	Enabled         bool       `json:"enabled"`
-	BackendRevision uint64     `json:"backend_revision"`
-	SyncedDomains   int        `json:"synced_domains"`
-	LastSuccess     *time.Time `json:"last_success,omitempty"`
-	LastAttempt     *time.Time `json:"last_attempt,omitempty"`
-	LastError       string     `json:"last_error,omitempty"`
+	MaxAge          time.Duration `json:"-"`
+	Enabled         bool          `json:"enabled"`
+	BackendRevision uint64        `json:"backend_revision"`
+	SyncedDomains   int           `json:"synced_domains"`
+	LastSuccess     *time.Time    `json:"last_success,omitempty"`
+	LastAttempt     *time.Time    `json:"last_attempt,omitempty"`
+	LastError       string        `json:"last_error,omitempty"`
 }
 
 func (s *DomainSyncStatus) Record(revision uint64, count int, err error) {
@@ -44,4 +45,22 @@ func (s *DomainSyncStatus) Snapshot() map[string]any {
 		"last_error":       s.LastError,
 		"healthy":          s.Enabled && s.LastSuccess != nil && s.LastError == "",
 	}
+}
+
+// PoliciesAvailable prevents failed backend synchronization from renewing edge policy freshness.
+// Static configurations do not depend on backend synchronization.
+func (s *DomainSyncStatus) PoliciesAvailable() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.Enabled {
+		return true
+	}
+	maxAge := s.MaxAge
+	if maxAge <= 0 {
+		maxAge = 45 * time.Second
+	}
+	return s.LastSuccess != nil && s.LastError == "" && time.Since(*s.LastSuccess) < maxAge
 }

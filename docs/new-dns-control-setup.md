@@ -148,3 +148,14 @@ For managed SNI responses without direct Edge Agent registration, enable `WRAPLI
 ## Optional shared allocation mode
 
 For a coordinated shared-mode deployment, set `WRAPLINK_SHARED_ALLOCATIONS_ENABLED=true` and `WRAPLINK_BACKEND_AGENT_SNAPSHOT_ENABLED=true` in `.env.local`. Backend synchronization and node registration must be enabled. Keep the matching control key and existing registration credentials. Recreate the container with its normal Compose overlays. The controller fetches allocation snapshots every 5 seconds and caps local lease validity at 15 seconds from snapshot generation. It does not allocate independently in shared mode. Keep the flag false until staging validation. See [shared allocation contract](shared-allocation-contract.md).
+
+## Gaming edge DNS pool
+
+Set the following in the DNS Control environment (replace the example origins and token):
+
+```dotenv
+DNS_GAMING_EDGE_URLS=https://edge1.example.com,https://edge2.example.com
+DNS_ORIGIN_AGENT_TOKEN=<shared-origin-dns-token>
+```
+
+Each origin must expose the authenticated POST /api/v1/dns/resolve endpoint over HTTPS and use the same origin DNS token (at least 32 characters). Only configure trusted, administrator-controlled origins. The pool overrides the YAML gaming_edge_urls list when the environment variable is nonempty. Gaming queries do not fall back to local recursive DNS when the pool fails. The DNS response address pool is separately selected from healthy SNI agents; this setting does not enable UDP forwarding.

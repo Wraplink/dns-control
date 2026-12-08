@@ -449,6 +449,13 @@ func (s *Store) resetToPendingLocked(lease *Lease) {
 	lease.Revision = s.revision
 }
 
+// IsRouteIP reports whether an address is reserved for destination-specific routing.
+func (s *Store) IsRouteIP(address string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.isRouteIPLocked(address)
+}
+
 func (s *Store) isRouteIPLocked(address string) bool {
 	ip, err := netip.ParseAddr(strings.TrimSpace(address))
 	if err != nil {

@@ -74,7 +74,7 @@ func main() {
 		}()
 		log.Printf("shared allocation synchronization enabled interval=5s max_stale=15s")
 	}
-	syncStatus := &api.DomainSyncStatus{Enabled: cfg.Backend.Enabled() && cfg.Node.Enabled()}
+	syncStatus := &api.DomainSyncStatus{Enabled: cfg.Backend.Enabled() && cfg.Node.Enabled(), MaxAge: 2*cfg.Node.RegisterInterval + 20*time.Second}
 
 	var entitlementStore *entitlement.Store
 	if cfg.Backend.Enabled() {
@@ -140,6 +140,7 @@ func main() {
 		resolver.SetOriginAgent(cfg.DNS.OriginAgentURL, cfg.DNS.OriginAgentToken)
 		log.Printf("dns: agent origin resolution enabled url=%s", cfg.DNS.OriginAgentURL)
 	}
+	resolver.SetGamingEdges(cfg.DNS.GamingEdgeURLs, cfg.DNS.OriginAgentToken)
 	dnsHandler := dns.NewHandler(
 		resolver,
 		domainStore,
@@ -148,6 +149,7 @@ func main() {
 		cfg.DNS.TTL,
 		dnsAgentStore,
 	)
+	dnsHandler.SetPolicyAvailability(syncStatus.PoliciesAvailable)
 	dnsHandler.SetAgentMaxAge(cfg.Agent.OfflineAfter)
 	dnsHandler.SetAllowLoopbackQueries(cfg.DNS.AllowLoopbackQueries)
 	var servingHandler mdns.Handler = dnsHandler

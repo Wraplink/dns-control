@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -103,6 +104,23 @@ func (s *Store) Match(domain string) (Rule, bool) {
 	}
 
 	return Rule{}, false
+}
+
+// IsBlocked gives any matching ancestor block priority over routing policies.
+func (s *Store) IsBlocked(name string) bool {
+	name = normalizeDomain(name)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for {
+		if rule, ok := s.rules[name]; ok && rule.Mode == ModeBlock {
+			return true
+		}
+		i := strings.IndexByte(name, '.')
+		if i < 0 {
+			return false
+		}
+		name = name[i+1:]
+	}
 }
 
 func (s *Store) List() []Rule {

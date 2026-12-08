@@ -1,10 +1,13 @@
 package dns
 
 import (
+	"context"
+	"fmt"
 	"log"
 	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	mdns "github.com/miekg/dns"
@@ -21,9 +24,11 @@ type Handler struct {
 	domains              *domain.Store
 	allocations          *allocation.Store
 	entitlements         *entitlement.Store
+	gamingNext           atomic.Uint64
 	ttl                  uint32
 	agentMaxAge          time.Duration
 	allowLoopbackQueries bool
+	policiesAvailable    func() bool
 }
 
 func NewHandler(
@@ -53,6 +58,11 @@ func (h *Handler) SetAllowLoopbackQueries(enabled bool) {
 	h.allowLoopbackQueries = enabled
 }
 
+// SetPolicyAvailability installs the authoritative policy freshness guard before serving.
+func (h *Handler) SetPolicyAvailability(available func() bool) {
+	h.policiesAvailable = available
+}
+
 func (h *Handler) ServeDNS(
 	w mdns.ResponseWriter,
 	req *mdns.Msg,
@@ -77,9 +87,32 @@ func (h *Handler) ServeDNS(
 		}
 	}
 
+	if h.policiesAvailable != nil && !h.policiesAvailable() {
+		setResolutionMode(w, "policy_unavailable")
+		h.serverFailure(w, req)
+		return
+	}
+
 	question := req.Question[0]
 	domainName := normalizeDomain(question.Name)
 	rule, matched := h.domains.Match(domainName)
+
+	// Block policies are global and must precede mode-specific routing.
+	if h.domains.IsBlocked(domainName) {
+		setResolutionMode(w, string(domain.ModeBlock))
+		resp := new(mdns.Msg)
+		resp.SetRcode(req, mdns.RcodeRefused)
+		_ = w.WriteMsg(resp)
+		return
+	}
+
+	if enforceAccess && clientAccess.ConnectionMode == "gaming" {
+		if !matched || !rule.AppliesTo(clientAccess.ConnectionMode) || rule.Mode != domain.ModeRoute {
+			setResolutionMode(w, "gaming")
+			h.handleGaming(w, req)
+			return
+		}
+	}
 
 	if !matched || rule.Mode == domain.ModeNormal {
 		setResolutionMode(w, "normal")
@@ -117,11 +150,189 @@ func (h *Handler) ServeDNS(
 	}
 }
 
+// handleGaming synthesizes shared SNI edge addresses for address queries.
+// Explicit full-route rules are handled separately by ServeDNS.
+func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
+	q := req.Question[0]
+	if len(req.Question) != 1 || q.Qclass != mdns.ClassINET {
+		h.serverFailure(w, req)
+		return
+	}
+	switch q.Qtype {
+	case mdns.TypeHTTPS, mdns.TypeSVCB, mdns.TypeANY:
+		h.writeAddressResponse(w, req, nil)
+		return
+	case mdns.TypeA, mdns.TypeAAAA:
+	default:
+		if h.resolver == nil {
+			h.serverFailure(w, req)
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		resp, err := h.resolver.ResolveGaming(ctx, req)
+		if err != nil {
+			h.serverFailure(w, req)
+			return
+		}
+		if h.denyBlockedAlias(w, req, resp) {
+			return
+		}
+		// Remove address glue and service hints that could bypass edge routing.
+		filter := func(rr mdns.RR) bool {
+			switch rr.Header().Rrtype {
+			case mdns.TypeA, mdns.TypeAAAA, mdns.TypeHTTPS, mdns.TypeSVCB, mdns.TypeRRSIG, mdns.TypeNSEC, mdns.TypeNSEC3:
+				return true
+			}
+			return false
+		}
+		resp.Answer = slices.DeleteFunc(resp.Answer, filter)
+		resp.Ns = slices.DeleteFunc(resp.Ns, filter)
+		resp.Extra = slices.DeleteFunc(resp.Extra, filter)
+		resp.AuthenticatedData = false
+		h.writeForwardedResponse(w, req, resp)
+		return
+	}
+	if h.resolver == nil || h.agents == nil {
+		h.serverFailure(w, req)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	origin, err := h.resolver.ResolveGaming(ctx, req)
+	if err != nil {
+		h.serverFailure(w, req)
+		return
+	}
+	if h.denyBlockedAlias(w, req, origin) {
+		return
+	}
+	if origin.Rcode != mdns.RcodeSuccess {
+		resp := new(mdns.Msg)
+		resp.SetRcode(req, origin.Rcode)
+		h.writeForwardedResponse(w, req, resp)
+		return
+	}
+	// Do not invent addresses for nonexistent or addressless names.
+	hasAddress := func(msg *mdns.Msg, question mdns.Question) bool {
+		name := mdns.CanonicalName(question.Name)
+		visited := make(map[string]bool)
+		for !visited[name] {
+			visited[name] = true
+			next := ""
+			for _, rr := range msg.Answer {
+				if mdns.CanonicalName(rr.Header().Name) != name || rr.Header().Class != question.Qclass {
+					continue
+				}
+				switch record := rr.(type) {
+				case *mdns.A:
+					if question.Qtype == mdns.TypeA && record.A.To4() != nil {
+						return true
+					}
+				case *mdns.AAAA:
+					if question.Qtype == mdns.TypeAAAA && record.AAAA.To16() != nil && record.AAAA.To4() == nil {
+						return true
+					}
+				case *mdns.CNAME:
+					next = mdns.CanonicalName(record.Target)
+				}
+			}
+			if next == "" {
+				return false
+			}
+			name = next
+		}
+		return false
+	}
+	if !hasAddress(origin, q) {
+		alternate := req.Copy()
+		if q.Qtype == mdns.TypeAAAA {
+			alternate.Question[0].Qtype = mdns.TypeA
+		} else {
+			alternate.Question[0].Qtype = mdns.TypeAAAA
+		}
+		other, err := h.resolver.ResolveGaming(ctx, alternate)
+		if err != nil {
+			h.serverFailure(w, req)
+			return
+		}
+		if h.denyBlockedAlias(w, req, other) {
+			return
+		}
+		if other.Rcode != mdns.RcodeSuccess || !hasAddress(other, alternate.Question[0]) {
+			h.writeAddressResponse(w, req, nil)
+			return
+		}
+	}
+	var ips []net.IP
+	seen := make(map[string]bool)
+	for _, agent := range h.agents.List() {
+		if !agent.Diagnostics.SNIEnabled || !agent.Diagnostics.GamingDynamicEnabled || !h.healthyAgent(agent.ID, allocation.TypeSNI) {
+			continue
+		}
+		for _, address := range agent.Diagnostics.AdvertisedIPs {
+			ip := net.ParseIP(address)
+			if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || (ip.To4() != nil) != (q.Qtype == mdns.TypeA) || seen[ip.String()] {
+				continue
+			}
+			if h.allocations != nil && h.allocations.IsRouteIP(ip.String()) {
+				continue
+			}
+			seen[ip.String()] = true
+			ips = append(ips, ip)
+		}
+	}
+	if len(ips) == 0 {
+		if q.Qtype == mdns.TypeAAAA {
+			h.writeAddressResponse(w, req, nil)
+		} else {
+			h.serverFailure(w, req)
+		}
+		return
+	}
+	resp := new(mdns.Msg)
+	resp.SetReply(req)
+	resp.RecursionAvailable = true
+	slices.SortFunc(ips, func(a, b net.IP) int { return strings.Compare(a.String(), b.String()) })
+	start := int((h.gamingNext.Add(1) - 1) % uint64(len(ips)))
+	for i := range ips {
+		ip := ips[(start+i)%len(ips)]
+		hdr := mdns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: q.Qclass, Ttl: min(h.ttl, uint32(10))}
+		if q.Qtype == mdns.TypeA {
+			resp.Answer = append(resp.Answer, &mdns.A{Hdr: hdr, A: ip.To4()})
+		} else {
+			resp.Answer = append(resp.Answer, &mdns.AAAA{Hdr: hdr, AAAA: ip.To16()})
+		}
+	}
+	h.writeForwardedResponse(w, req, resp)
+}
+
+// gamingClient identifies authorized gaming requests requiring edge resolution.
+func (h *Handler) gamingClient(w mdns.ResponseWriter) bool {
+	if h.entitlements == nil || (h.allowLoopbackQueries && isLoopbackDNSClient(w)) {
+		return false
+	}
+	item, ok := h.entitlements.Get(responseWriterIP(w))
+	return ok && item.ConnectionMode == "gaming"
+}
+
+func (h *Handler) resolveClient(w mdns.ResponseWriter, req *mdns.Msg) (*mdns.Msg, error) {
+	if h.resolver == nil {
+		return nil, fmt.Errorf("DNS resolver unavailable")
+	}
+	if h.gamingClient(w) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return h.resolver.ResolveGaming(ctx, req)
+	}
+	return h.resolver.Resolve(req)
+}
+
 func (h *Handler) handleNormal(
 	w mdns.ResponseWriter,
 	req *mdns.Msg,
 ) {
-	resp, err := h.resolver.Resolve(req)
+	resp, err := h.resolveClient(w, req)
 	if err != nil {
 		log.Printf("dns: upstream resolution failed: %v", err)
 		h.serverFailure(w, req)
@@ -131,7 +342,29 @@ func (h *Handler) handleNormal(
 	h.writeForwardedResponse(w, req, resp)
 }
 
+// denyBlockedAlias rejects upstream aliases before their addresses are exposed.
+func (h *Handler) denyBlockedAlias(w mdns.ResponseWriter, req, resp *mdns.Msg) bool {
+	for _, rr := range resp.Answer {
+		alias, ok := rr.(*mdns.CNAME)
+		if !ok {
+			continue
+		}
+		if h.domains.IsBlocked(alias.Target) {
+			setResolutionMode(w, string(domain.ModeBlock))
+			denied := new(mdns.Msg)
+			denied.SetRcode(req, mdns.RcodeRefused)
+			_ = w.WriteMsg(denied)
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Handler) writeForwardedResponse(w mdns.ResponseWriter, req, resp *mdns.Msg) {
+	if h.denyBlockedAlias(w, req, resp) {
+		return
+	}
+
 	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
 		limit := mdns.MinMsgSize
 		if opt := req.IsEdns0(); opt != nil {
@@ -151,15 +384,18 @@ func (h *Handler) handleHijack(
 	domainName string,
 ) {
 	qtype := req.Question[0].Qtype
-	if h.resolver != nil && (h.resolver.originAgentURL != "" || qtype == mdns.TypeAAAA) {
-		if qtype == mdns.TypeAAAA && h.resolver.originAgentURL == "" && h.allocations == nil {
+	if h.resolver != nil && (h.gamingClient(w) || h.resolver.originAgentURL != "" || qtype == mdns.TypeAAAA) {
+		if qtype == mdns.TypeAAAA && !h.gamingClient(w) && h.resolver.originAgentURL == "" && h.allocations == nil {
 			h.writeAddressResponse(w, req, nil)
 			return
 		}
-		resp, err := h.resolver.Resolve(req)
+		resp, err := h.resolveClient(w, req)
 		if err != nil {
 			log.Printf("dns: agent resolution failed for %q: %v", domainName, err)
 			h.serverFailure(w, req)
+			return
+		}
+		if h.denyBlockedAlias(w, req, resp) {
 			return
 		}
 		if (qtype == mdns.TypeA || qtype == mdns.TypeAAAA) && resp.Rcode == mdns.RcodeSuccess {
@@ -292,6 +528,14 @@ func (h *Handler) handleRoute(
 	domainName string,
 ) {
 	qtype := req.Question[0].Qtype
+	if len(req.Question) != 1 || req.Question[0].Qclass != mdns.ClassINET {
+		h.serverFailure(w, req)
+		return
+	}
+	if qtype == mdns.TypeHTTPS || qtype == mdns.TypeSVCB || qtype == mdns.TypeANY {
+		h.writeAddressResponse(w, req, nil)
+		return
+	}
 	if h.allocations == nil || (qtype != mdns.TypeA && qtype != mdns.TypeAAAA) {
 		h.serverFailure(w, req)
 		return
