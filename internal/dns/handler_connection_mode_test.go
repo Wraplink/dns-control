@@ -284,3 +284,34 @@ func TestBlockOverridesAllConnectionModes(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockedCNAMEAnswer(t *testing.T) {
+	rules, err := domain.NewStore([]domain.Rule{{Domain: "blocked.example", Mode: domain.ModeBlock}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(NewResolver(nil), rules, allocation.NewStore(), entitlement.NewStore(time.Minute), 30, agentregistry.NewStore())
+	for _, target := range []string{"blocked.example.", "BLOCKED.EXAMPLE.", "allowed.example."} {
+		q := new(mdns.Msg)
+		q.SetQuestion("alias.example.", mdns.TypeA)
+		resp := new(mdns.Msg)
+		resp.SetReply(q)
+		resp.Answer = []mdns.RR{
+			&mdns.CNAME{Hdr: mdns.RR_Header{Name: "alias.example.", Rrtype: mdns.TypeCNAME, Class: mdns.ClassINET, Ttl: 30}, Target: "middle.example."},
+			&mdns.CNAME{Hdr: mdns.RR_Header{Name: "middle.example.", Rrtype: mdns.TypeCNAME, Class: mdns.ClassINET, Ttl: 30}, Target: target},
+			&mdns.A{Hdr: mdns.RR_Header{Name: target, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 30}, A: net.ParseIP("192.0.2.10")},
+		}
+		w := &memoryDNSWriter{clientIP: net.ParseIP("203.0.113.10")}
+		h.writeForwardedResponse(w, q, resp)
+		if w.response == nil {
+			t.Fatal("missing response")
+		}
+		if target == "allowed.example." {
+			if w.response.Rcode != mdns.RcodeSuccess || len(w.response.Answer) != 3 {
+				t.Fatalf("allowed alias changed: %v", w.response)
+			}
+		} else if w.response.Rcode != mdns.RcodeRefused || len(w.response.Answer) != 0 || len(w.response.Extra) != 0 {
+			t.Fatalf("blocked alias leaked records: %v", w.response)
+		}
+	}
+}
