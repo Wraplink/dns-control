@@ -149,6 +149,7 @@ func main() {
 		cfg.DNS.TTL,
 		dnsAgentStore,
 	)
+	dnsHandler.SetPolicyAvailability(syncStatus.PoliciesAvailable)
 	dnsHandler.SetAgentMaxAge(cfg.Agent.OfflineAfter)
 	dnsHandler.SetAllowLoopbackQueries(cfg.DNS.AllowLoopbackQueries)
 	var servingHandler mdns.Handler = dnsHandler
