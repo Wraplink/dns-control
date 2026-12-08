@@ -163,3 +163,14 @@ Each origin must expose the authenticated POST /api/v1/dns/resolve endpoint over
 ### Native Edge Agent HTTPS deployment
 
 After Edge Agent PR #74 is merged and deployed, use native `origin_dns.tls.enabled: true`, certificate and key paths, and `origin_dns.allowed_ips` with the actual DNS Control egress addresses. Mount the certificate directory read-only using the Edge Agent `docker-compose.tls.yml` overlay. Configure trusted hostname certificates and restrict TCP/9092 at the edge firewall. No Nginx is needed on standalone DNS Control or native TLS edge nodes. Existing central Platform Nginx is unchanged. See the [Edge Agent setup guide](https://github.com/Wraplink/edge-agent/blob/main/docs/new-agent-setup.md). Never send the shared token over public plaintext HTTP.
+
+## General origin resolver pool (Developer mode)
+
+`DNS_ORIGIN_AGENT_URL` accepts a single origin or a comma-separated list of HTTPS origins, for example:
+
+```dotenv
+DNS_ORIGIN_AGENT_URL=https://edge1.example.com:9092,https://edge2.example.com:9092
+DNS_GAMING_EDGE_URLS=https://edge1.example.com:9092,https://edge2.example.com:9092
+```
+
+Both pools use round-robin selection, failover on transport errors, SERVFAIL and REFUSED, a five-second total resolution budget and a ten-second endpoint cooldown. NXDOMAIN is returned without retry. Each configured pool has independent health state; Gaming uses the general pool if its own list is empty. A configured pool does not fall back to local DNS. Developer keeps existing managed-domain policies and returns unmodified origin answers for ordinary queries; Gaming rewrites eligible addresses to registered SNI edges. Global blocking and explicit Full Route policies remain unchanged. Multiple endpoints require HTTPS and a shared origin token of at least 32 characters. Legacy single private HTTP origins remain supported.

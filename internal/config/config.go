@@ -153,9 +153,15 @@ func (c Config) Validate() error {
 		}
 	}
 	if c.DNS.OriginAgentURL != "" {
-		u, err := url.Parse(c.DNS.OriginAgentURL)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
-			return fmt.Errorf("dns.origin_agent_url must be an HTTP(S) origin without path, credentials or query")
+		endpoints := strings.Split(c.DNS.OriginAgentURL, ",")
+		for _, endpoint := range endpoints {
+			u, err := url.Parse(strings.TrimSpace(endpoint))
+			if err != nil || (u.Scheme != "https" && (u.Scheme != "http" || len(endpoints) > 1)) || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "" {
+				return fmt.Errorf("dns.origin_agent_url must contain comma-separated HTTPS origins without path, credentials or query (legacy single HTTP origin supported)")
+			}
+		}
+		if len(endpoints) > 1 && len(c.DNS.OriginAgentToken) < 32 {
+			return fmt.Errorf("origin DNS pool requires an origin agent token of at least 32 characters")
 		}
 		if c.DNS.OriginAgentToken != "" && len(c.DNS.OriginAgentToken) < 32 {
 			return fmt.Errorf("dns.origin_agent_token must contain at least 32 characters")
