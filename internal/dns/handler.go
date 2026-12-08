@@ -107,11 +107,14 @@ func (h *Handler) ServeDNS(
 	}
 
 	if enforceAccess && clientAccess.ConnectionMode == "gaming" {
-		if !matched || !rule.AppliesTo(clientAccess.ConnectionMode) || rule.Mode != domain.ModeRoute {
-			setResolutionMode(w, "gaming")
-			h.handleGaming(w, req)
+		if matched && rule.Mode == domain.ModeNormal && rule.AppliesTo(clientAccess.ConnectionMode) {
+			setResolutionMode(w, "normal")
+			h.handleNormal(w, req)
 			return
 		}
+		setResolutionMode(w, "gaming")
+		h.handleGaming(w, req)
+		return
 	}
 
 	if !matched || rule.Mode == domain.ModeNormal {
@@ -151,7 +154,7 @@ func (h *Handler) ServeDNS(
 }
 
 // handleGaming synthesizes shared SNI edge addresses for address queries.
-// Explicit full-route rules are handled separately by ServeDNS.
+// Explicit normal and block rules are handled separately by ServeDNS.
 func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 	q := req.Question[0]
 	if len(req.Question) != 1 || q.Qclass != mdns.ClassINET {
@@ -332,7 +335,13 @@ func (h *Handler) handleNormal(
 	w mdns.ResponseWriter,
 	req *mdns.Msg,
 ) {
-	resp, err := h.resolveClient(w, req)
+	var resp *mdns.Msg
+	var err error
+	if h.resolver == nil {
+		err = fmt.Errorf("DNS resolver unavailable")
+	} else {
+		resp, err = h.resolver.Resolve(req)
+	}
 	if err != nil {
 		log.Printf("dns: upstream resolution failed: %v", err)
 		h.serverFailure(w, req)
