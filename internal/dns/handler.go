@@ -85,8 +85,17 @@ func (h *Handler) ServeDNS(
 	domainName := normalizeDomain(question.Name)
 	rule, matched := h.domains.Match(domainName)
 
+	// Block policies are global and must precede mode-specific routing.
+	if matched && rule.Mode == domain.ModeBlock {
+		setResolutionMode(w, string(domain.ModeBlock))
+		resp := new(mdns.Msg)
+		resp.SetRcode(req, mdns.RcodeRefused)
+		_ = w.WriteMsg(resp)
+		return
+	}
+
 	if enforceAccess && clientAccess.ConnectionMode == "gaming" {
-		if !matched || !rule.AppliesTo(clientAccess.ConnectionMode) || (rule.Mode != domain.ModeBlock && rule.Mode != domain.ModeRoute) {
+		if !matched || !rule.AppliesTo(clientAccess.ConnectionMode) || rule.Mode != domain.ModeRoute {
 			setResolutionMode(w, "gaming")
 			h.handleGaming(w, req)
 			return
