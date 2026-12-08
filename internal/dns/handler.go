@@ -187,16 +187,37 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 		return
 	}
 	// Do not invent addresses for nonexistent or addressless names.
-	hasAddress := func(msg *mdns.Msg) bool {
-		for _, rr := range msg.Answer {
-			switch rr.(type) {
-			case *mdns.A, *mdns.AAAA:
-				return true
+	hasAddress := func(msg *mdns.Msg, question mdns.Question) bool {
+		name := mdns.CanonicalName(question.Name)
+		visited := make(map[string]bool)
+		for !visited[name] {
+			visited[name] = true
+			next := ""
+			for _, rr := range msg.Answer {
+				if mdns.CanonicalName(rr.Header().Name) != name || rr.Header().Class != question.Qclass {
+					continue
+				}
+				switch record := rr.(type) {
+				case *mdns.A:
+					if question.Qtype == mdns.TypeA && record.A.To4() != nil {
+						return true
+					}
+				case *mdns.AAAA:
+					if question.Qtype == mdns.TypeAAAA && record.AAAA.To16() != nil && record.AAAA.To4() == nil {
+						return true
+					}
+				case *mdns.CNAME:
+					next = mdns.CanonicalName(record.Target)
+				}
 			}
+			if next == "" {
+				return false
+			}
+			name = next
 		}
 		return false
 	}
-	if !hasAddress(origin) {
+	if !hasAddress(origin, q) {
 		alternate := req.Copy()
 		if q.Qtype == mdns.TypeAAAA {
 			alternate.Question[0].Qtype = mdns.TypeA
@@ -208,7 +229,7 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 			h.serverFailure(w, req)
 			return
 		}
-		if other.Rcode != mdns.RcodeSuccess || !hasAddress(other) {
+		if other.Rcode != mdns.RcodeSuccess || !hasAddress(other, alternate.Question[0]) {
 			h.writeAddressResponse(w, req, nil)
 			return
 		}
@@ -239,6 +260,7 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 	resp := new(mdns.Msg)
 	resp.SetReply(req)
 	resp.RecursionAvailable = true
+	slices.SortFunc(ips, func(a, b net.IP) int { return strings.Compare(a.String(), b.String()) })
 	start := int((h.gamingNext.Add(1)-1)%uint64(len(ips)))
 	for i := range ips {
 		ip := ips[(start+i)%len(ips)]
