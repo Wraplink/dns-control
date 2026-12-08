@@ -1,10 +1,10 @@
 package dns
 
 import (
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"io"
 	"testing"
 	"time"
 
@@ -179,11 +179,14 @@ func TestGamingMultiEdgeAnswers(t *testing.T) {
 	leases := allocation.NewStore()
 	leases.ReconcilePolicies([]domain.Rule{{
 		Domain: "route.example", Mode: domain.ModeRoute,
-		Route: &domain.RoutePolicy{DestinationIP: "192.0.2.99", Protocol: "tcp_udp"},
+		Route:      &domain.RoutePolicy{DestinationIP: "192.0.2.99", Protocol: "tcp_udp"},
 		Assignment: &domain.RouteAssignment{AgentID: "a", PublicIP: "198.51.100.99", Generation: 1},
 	}})
 	handler := NewHandler(resolver, rules, leases, access, 30, agents)
-	for _, tc := range []struct{ qtype uint16; first, second string }{
+	for _, tc := range []struct {
+		qtype         uint16
+		first, second string
+	}{
 		{mdns.TypeA, "198.51.100.1", "198.51.100.2"},
 		{mdns.TypeA, "198.51.100.2", "198.51.100.1"},
 		{mdns.TypeAAAA, "2001:db8::1", "2001:db8::2"},
@@ -214,7 +217,7 @@ func TestGamingMultiEdgeAnswers(t *testing.T) {
 func TestGamingExplicitRouteNeverFallsBackToSNI(t *testing.T) {
 	rules, err := domain.NewStore([]domain.Rule{{
 		Domain: "game.example", Mode: domain.ModeRoute,
-		Route: &domain.RoutePolicy{Protocol: "tcp_udp"},
+		Route:           &domain.RoutePolicy{Protocol: "tcp_udp"},
 		ConnectionModes: []string{"gaming"},
 	}})
 	if err != nil {
@@ -228,7 +231,10 @@ func TestGamingExplicitRouteNeverFallsBackToSNI(t *testing.T) {
 	agents.Upsert("sni-edge", "test", agentregistry.Capacity{SNI: 1})
 	agents.SetDiagnostics("sni-edge", agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.30"}}, "")
 	handler := NewHandler(NewResolver(nil), rules, allocation.NewStore(), access, 30, agents)
-	for _, tc := range []struct{ qtype uint16; rcode int }{
+	for _, tc := range []struct {
+		qtype uint16
+		rcode int
+	}{
 		{mdns.TypeA, mdns.RcodeServerFailure},
 		{mdns.TypeAAAA, mdns.RcodeServerFailure},
 		{mdns.TypeHTTPS, mdns.RcodeSuccess},
