@@ -285,10 +285,13 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 
 	entitlementRevision, grants := h.entitlementDelta(req.EntitlementRevision)
 	entitlementEnforced := h.entitlements != nil
-	blockedDomains := make([]string, 0)
-	for _, rule := range h.domains.List() {
-		if rule.Mode == domain.ModeBlock {
-			blockedDomains = append(blockedDomains, rule.Domain)
+	var blockedDomains []string
+	if h.domains != nil && h.syncStatus.PoliciesAvailable() {
+		blockedDomains = make([]string, 0)
+		for _, rule := range h.domains.List() {
+			if rule.Mode == domain.ModeBlock {
+				blockedDomains = append(blockedDomains, rule.Domain)
+			}
 		}
 	}
 
