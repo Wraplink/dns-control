@@ -22,8 +22,8 @@ func TestOriginPoolValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := Config{
-				DNS: DNSConfig{Listen: ":53", TTL: 30, OriginAgentURL: tc.endpoints, OriginAgentToken: tc.token},
-				API: APIConfig{Listen: ":8080"},
+				DNS:   DNSConfig{Listen: ":53", TTL: 30, OriginAgentURL: tc.endpoints, OriginAgentToken: tc.token},
+				API:   APIConfig{Listen: ":8080"},
 				Agent: AgentConfig{LeaseDuration: 30 * time.Second, OfflineAfter: 45 * time.Second, ReconcileInterval: 5 * time.Second},
 			}
 			if err := cfg.Validate(); (err == nil) != tc.valid {
