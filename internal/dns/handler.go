@@ -86,7 +86,7 @@ func (h *Handler) ServeDNS(
 	rule, matched := h.domains.Match(domainName)
 
 	// Block policies are global and must precede mode-specific routing.
-	if matched && rule.Mode == domain.ModeBlock {
+	if h.domains.IsBlocked(domainName) {
 		setResolutionMode(w, string(domain.ModeBlock))
 		resp := new(mdns.Msg)
 		resp.SetRcode(req, mdns.RcodeRefused)
@@ -337,7 +337,7 @@ func (h *Handler) denyBlockedAlias(w mdns.ResponseWriter, req, resp *mdns.Msg) b
 		if !ok {
 			continue
 		}
-		if rule, matched := h.domains.Match(normalizeDomain(alias.Target)); matched && rule.Mode == domain.ModeBlock {
+		if h.domains.IsBlocked(alias.Target) {
 			setResolutionMode(w, string(domain.ModeBlock))
 			denied := new(mdns.Msg)
 			denied.SetRcode(req, mdns.RcodeRefused)
