@@ -7,9 +7,9 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"sync/atomic"
-	"sync"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	mdns "github.com/miekg/dns"
@@ -38,7 +38,7 @@ type Resolver struct {
 	originAgentToken string
 	gamingEdges      []string
 	gamingNext       atomic.Uint64
-	gamingHealthMu sync.Mutex
+	gamingHealthMu   sync.Mutex
 	gamingRetryAfter map[string]time.Time
 	httpClient       *http.Client
 }
