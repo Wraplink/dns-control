@@ -1,6 +1,8 @@
 package dns
 
 import (
+	"context"
+	"fmt"
 	"log"
 	"net"
 	"slices"
@@ -117,11 +119,33 @@ func (h *Handler) ServeDNS(
 	}
 }
 
+// gamingClient identifies authorized gaming requests requiring edge resolution.
+func (h *Handler) gamingClient(w mdns.ResponseWriter) bool {
+	if h.entitlements == nil || (h.allowLoopbackQueries && isLoopbackDNSClient(w)) {
+		return false
+	}
+	item, ok := h.entitlements.Get(responseWriterIP(w))
+	return ok && item.ConnectionMode == "gaming"
+}
+
+func (h *Handler) resolveClient(w mdns.ResponseWriter, req *mdns.Msg) (*mdns.Msg, error) {
+	if h.resolver == nil {
+		return nil, fmt.Errorf("DNS resolver unavailable")
+	}
+	if h.gamingClient(w) {
+		if h.resolver.originAgentURL == "" {
+			return nil, fmt.Errorf("gaming DNS requires an edge resolver")
+		}
+		return h.resolver.ResolveOrigin(context.Background(), req)
+	}
+	return h.resolver.Resolve(req)
+}
+
 func (h *Handler) handleNormal(
 	w mdns.ResponseWriter,
 	req *mdns.Msg,
 ) {
-	resp, err := h.resolver.Resolve(req)
+	resp, err := h.resolveClient(w, req)
 	if err != nil {
 		log.Printf("dns: upstream resolution failed: %v", err)
 		h.serverFailure(w, req)
@@ -151,12 +175,12 @@ func (h *Handler) handleHijack(
 	domainName string,
 ) {
 	qtype := req.Question[0].Qtype
-	if h.resolver != nil && (h.resolver.originAgentURL != "" || qtype == mdns.TypeAAAA) {
-		if qtype == mdns.TypeAAAA && h.resolver.originAgentURL == "" && h.allocations == nil {
+	if h.resolver != nil && (h.gamingClient(w) || h.resolver.originAgentURL != "" || qtype == mdns.TypeAAAA) {
+		if qtype == mdns.TypeAAAA && !h.gamingClient(w) && h.resolver.originAgentURL == "" && h.allocations == nil {
 			h.writeAddressResponse(w, req, nil)
 			return
 		}
-		resp, err := h.resolver.Resolve(req)
+		resp, err := h.resolveClient(w, req)
 		if err != nil {
 			log.Printf("dns: agent resolution failed for %q: %v", domainName, err)
 			h.serverFailure(w, req)
