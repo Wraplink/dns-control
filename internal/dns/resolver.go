@@ -169,6 +169,7 @@ func (r *Resolver) resolvePool(ctx context.Context, req *mdns.Msg, pool *edgePoo
 		endpoints = healthy
 	}
 	start := int((pool.next.Add(1) - 1) % uint64(len(endpoints)))
+	var lastErr error
 	for i := range endpoints {
 		endpoint := endpoints[(start+i)%len(endpoints)]
 		if ctx.Err() != nil {
@@ -187,6 +188,11 @@ func (r *Resolver) resolvePool(ctx context.Context, req *mdns.Msg, pool *edgePoo
 			pool.mu.Unlock()
 			return resp, nil
 		}
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = fmt.Errorf("origin DNS returned rcode %d", resp.Rcode)
+		}
 		if ctx.Err() == nil {
 			pool.mu.Lock()
 			if pool.retryAfter == nil {
@@ -196,7 +202,7 @@ func (r *Resolver) resolvePool(ctx context.Context, req *mdns.Msg, pool *edgePoo
 			pool.mu.Unlock()
 		}
 	}
-	return nil, fmt.Errorf("no available origin DNS edge")
+	return nil, fmt.Errorf("no available origin DNS edge: %w", lastErr)
 }
 
 func (r *Resolver) resolveParent(ctx context.Context, req *mdns.Msg) (*mdns.Msg, error) {
