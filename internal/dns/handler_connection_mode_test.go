@@ -315,3 +315,48 @@ func TestBlockedCNAMEAnswer(t *testing.T) {
 		}
 	}
 }
+
+
+func TestPolicyAvailabilityFailsClosedAndRecovers(t *testing.T) {
+	rules, err := domain.NewStore([]domain.Rule{
+		{Domain: "blocked.example", Mode: domain.ModeBlock},
+		{Domain: "allowed.example", Mode: domain.ModeSpecificIP, SpecificIP: "192.0.2.10"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := entitlement.NewStore(time.Minute)
+	access.Replace(entitlement.Snapshot{Entitlements: []entitlement.Item{
+		{ClientIP: "203.0.113.10", ConnectionMode: "gaming", DataLimitBytes: 2000, RemainingBytes: 1000, ExpiresAt: time.Now().Add(time.Hour)},
+		{ClientIP: "203.0.113.11", ConnectionMode: "developer", DataLimitBytes: 2000, RemainingBytes: 1000, ExpiresAt: time.Now().Add(time.Hour)},
+	}})
+	h := NewHandler(nil, rules, allocation.NewStore(), access, 30)
+	available := false
+	h.SetPolicyAvailability(func() bool { return available })
+	check := func(ip, name string, want int) *mdns.Msg {
+		t.Helper()
+		w := &memoryDNSWriter{clientIP: net.ParseIP(ip)}
+		q := new(mdns.Msg)
+		q.SetQuestion(name, mdns.TypeA)
+		h.ServeDNS(w, q)
+		if w.response == nil || w.response.Rcode != want {
+			t.Fatalf("%s %s: got %v, want rcode %d", ip, name, w.response, want)
+		}
+		if want != mdns.RcodeSuccess && (len(w.response.Answer) != 0 || len(w.response.Extra) != 0) {
+			t.Fatal("denied response leaked records")
+		}
+		return w.response
+	}
+	for _, ip := range []string{"203.0.113.10", "203.0.113.11"} {
+		check(ip, "allowed.example.", mdns.RcodeServerFailure)
+		check(ip, "blocked.example.", mdns.RcodeServerFailure)
+	}
+	check("203.0.113.12", "allowed.example.", mdns.RcodeRefused)
+	available = true
+	for _, ip := range []string{"203.0.113.10", "203.0.113.11"} {
+		check(ip, "blocked.example.", mdns.RcodeRefused)
+	}
+	if resp := check("203.0.113.11", "allowed.example.", mdns.RcodeSuccess); len(resp.Answer) != 1 {
+		t.Fatal("developer resolution did not recover")
+	}
+}
