@@ -204,3 +204,36 @@ func TestGamingMultiEdgeAnswers(t *testing.T) {
 		}
 	}
 }
+
+func TestGamingExplicitRouteNeverFallsBackToSNI(t *testing.T) {
+	rules, err := domain.NewStore([]domain.Rule{{
+		Domain: "game.example", Mode: domain.ModeRoute,
+		ConnectionModes: []string{"gaming"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := entitlement.NewStore(time.Minute)
+	access.Replace(entitlement.Snapshot{Entitlements: []entitlement.Item{
+		{ClientIP: "203.0.113.10", ConnectionMode: "gaming", DataLimitBytes: 2000, RemainingBytes: 1000, ExpiresAt: time.Now().Add(time.Hour)},
+	}})
+	agents := agentregistry.NewStore()
+	agents.Upsert("sni-edge", "test", agentregistry.Capacity{SNI: 1})
+	agents.SetDiagnostics("sni-edge", agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.30"}}, "")
+	handler := NewHandler(NewResolver(nil), rules, allocation.NewStore(), access, 30, agents)
+	for _, tc := range []struct{ qtype uint16; rcode int }{
+		{mdns.TypeA, mdns.RcodeServerFailure},
+		{mdns.TypeAAAA, mdns.RcodeServerFailure},
+		{mdns.TypeHTTPS, mdns.RcodeSuccess},
+		{mdns.TypeSVCB, mdns.RcodeSuccess},
+		{mdns.TypeANY, mdns.RcodeSuccess},
+	} {
+		w := &memoryDNSWriter{clientIP: net.ParseIP("203.0.113.10")}
+		q := new(mdns.Msg)
+		q.SetQuestion("game.example.", tc.qtype)
+		handler.ServeDNS(w, q)
+		if w.response == nil || w.response.Rcode != tc.rcode || len(w.response.Answer) != 0 {
+			t.Fatalf("qtype %d: unexpected response: %v", tc.qtype, w.response)
+		}
+	}
+}
