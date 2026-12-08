@@ -7,6 +7,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	mdns "github.com/miekg/dns"
@@ -23,6 +24,7 @@ type Handler struct {
 	domains              *domain.Store
 	allocations          *allocation.Store
 	entitlements         *entitlement.Store
+	gamingNext           atomic.Uint64
 	ttl                  uint32
 	agentMaxAge          time.Duration
 	allowLoopbackQueries bool
@@ -83,6 +85,14 @@ func (h *Handler) ServeDNS(
 	domainName := normalizeDomain(question.Name)
 	rule, matched := h.domains.Match(domainName)
 
+	if enforceAccess && clientAccess.ConnectionMode == "gaming" {
+		if !matched || !rule.AppliesTo(clientAccess.ConnectionMode) || (rule.Mode != domain.ModeBlock && rule.Mode != domain.ModeRoute) {
+			setResolutionMode(w, "gaming")
+			h.handleGaming(w, req)
+			return
+		}
+	}
+
 	if !matched || rule.Mode == domain.ModeNormal {
 		setResolutionMode(w, "normal")
 		h.handleNormal(w, req)
@@ -117,6 +127,79 @@ func (h *Handler) ServeDNS(
 		)
 		h.handleNormal(w, req)
 	}
+}
+
+// handleGaming synthesizes shared SNI edge addresses for address queries.
+// Explicit full-route rules are handled separately by ServeDNS.
+func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
+	q := req.Question[0]
+	if len(req.Question) != 1 || q.Qclass != mdns.ClassINET {
+		h.serverFailure(w, req)
+		return
+	}
+	switch q.Qtype {
+	case mdns.TypeHTTPS, mdns.TypeSVCB, mdns.TypeANY:
+		h.writeAddressResponse(w, req, nil)
+		return
+	case mdns.TypeA, mdns.TypeAAAA:
+	default:
+		h.handleNormal(w, req)
+		return
+	}
+	if h.resolver == nil || h.agents == nil {
+		h.serverFailure(w, req)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	origin, err := h.resolver.ResolveGaming(ctx, req)
+	if err != nil {
+		h.serverFailure(w, req)
+		return
+	}
+	if origin.Rcode != mdns.RcodeSuccess {
+		resp := new(mdns.Msg)
+		resp.SetRcode(req, origin.Rcode)
+		h.writeForwardedResponse(w, req, resp)
+		return
+	}
+	var ips []net.IP
+	seen := make(map[string]bool)
+	for _, agent := range h.agents.List() {
+		if !agent.Diagnostics.SNIEnabled || !h.healthyAgent(agent.ID, allocation.TypeSNI) {
+			continue
+		}
+		for _, address := range agent.Diagnostics.AdvertisedIPs {
+			ip := net.ParseIP(address)
+			if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || (ip.To4() != nil) != (q.Qtype == mdns.TypeA) || seen[ip.String()] {
+				continue
+			}
+			seen[ip.String()] = true
+			ips = append(ips, ip)
+		}
+	}
+	if len(ips) == 0 {
+		if q.Qtype == mdns.TypeAAAA {
+			h.writeAddressResponse(w, req, nil)
+		} else {
+			h.serverFailure(w, req)
+		}
+		return
+	}
+	resp := new(mdns.Msg)
+	resp.SetReply(req)
+	resp.RecursionAvailable = true
+	start := int((h.gamingNext.Add(1)-1)%uint64(len(ips)))
+	for i := range ips {
+		ip := ips[(start+i)%len(ips)]
+		hdr := mdns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: q.Qclass, Ttl: min(h.ttl, uint32(10))}
+		if q.Qtype == mdns.TypeA {
+			resp.Answer = append(resp.Answer, &mdns.A{Hdr: hdr, A: ip.To4()})
+		} else {
+			resp.Answer = append(resp.Answer, &mdns.AAAA{Hdr: hdr, AAAA: ip.To16()})
+		}
+	}
+	h.writeForwardedResponse(w, req, resp)
 }
 
 // gamingClient identifies authorized gaming requests requiring edge resolution.
