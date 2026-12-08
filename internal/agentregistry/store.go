@@ -18,11 +18,12 @@ type Capacity struct {
 }
 
 type Diagnostics struct {
-	AdvertisedIPs    []string `json:"advertised_ips,omitempty"`
-	UpstreamDNS      []string `json:"upstream_dns,omitempty"`
-	SNIEnabled       bool     `json:"sni_enabled"`
-	SNIListenAddress string   `json:"sni_listen_address,omitempty"`
-	Version          string   `json:"version,omitempty"`
+	AdvertisedIPs        []string `json:"advertised_ips,omitempty"`
+	UpstreamDNS          []string `json:"upstream_dns,omitempty"`
+	SNIEnabled           bool     `json:"sni_enabled"`
+	GamingDynamicEnabled bool     `json:"gaming_dynamic_enabled"`
+	SNIListenAddress     string   `json:"sni_listen_address,omitempty"`
+	Version              string   `json:"version,omitempty"`
 }
 
 type Agent struct {
