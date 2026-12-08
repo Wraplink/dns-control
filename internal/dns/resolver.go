@@ -111,7 +111,8 @@ func (r *Resolver) resolveEdge(ctx context.Context, req *mdns.Msg, endpoint stri
 }
 
 // SetGamingEdges configures trusted edge endpoints before serving requests.
-func (r *Resolver) SetGamingEdges(endpoints []string) {
+func (r *Resolver) SetGamingEdges(endpoints []string, token string) {
+	r.originAgentToken = token
 	r.gamingEdges = nil
 	for _, endpoint := range endpoints {
 		endpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
@@ -127,11 +128,17 @@ func (r *Resolver) ResolveGaming(ctx context.Context, req *mdns.Msg) (*mdns.Msg,
 	if len(endpoints) == 0 && r.originAgentURL != "" {
 		endpoints = []string{r.originAgentURL}
 	}
-	for _, endpoint := range endpoints {
+	for i, endpoint := range endpoints {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		resp, err := r.resolveEdge(ctx, req, endpoint)
+		attempt := ctx
+		cancel := func() {}
+		if deadline, ok := ctx.Deadline(); ok {
+			attempt, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(endpoints)-i))
+		}
+		resp, err := r.resolveEdge(attempt, req, endpoint)
+		cancel()
 		if err == nil && resp.Rcode != mdns.RcodeServerFailure && resp.Rcode != mdns.RcodeRefused {
 			return resp, nil
 		}
