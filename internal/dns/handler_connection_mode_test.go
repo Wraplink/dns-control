@@ -136,3 +136,71 @@ func TestPerClientModeChangesActualDNSAnswer(t *testing.T) {
 		})
 	}
 }
+
+func TestGamingMultiEdgeAnswers(t *testing.T) {
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wire, err := io.ReadAll(r.Body)
+		var q mdns.Msg
+		if err != nil || q.Unpack(wire) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		m := new(mdns.Msg)
+		m.SetReply(&q)
+		if q.Question[0].Qtype == mdns.TypeA {
+			m.Answer = []mdns.RR{&mdns.A{Hdr: mdns.RR_Header{Name: q.Question[0].Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 30}, A: net.ParseIP("192.0.2.99")}}
+		}
+		payload, err := m.Pack()
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer edge.Close()
+	resolver := NewResolver(nil)
+	resolver.SetGamingEdges([]string{edge.URL}, "test-token")
+	rules, err := domain.NewStore(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := entitlement.NewStore(time.Minute)
+	access.Replace(entitlement.Snapshot{Entitlements: []entitlement.Item{
+		{ClientIP: "203.0.113.10", ConnectionMode: "gaming", DataLimitBytes: 2000, RemainingBytes: 1000, ExpiresAt: time.Now().Add(time.Hour)},
+	}})
+	agents := agentregistry.NewStore()
+	now := time.Now()
+	agents.ReplaceSnapshot([]agentregistry.Agent{
+		{ID: "a", Status: agentregistry.StatusOnline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.1", "2001:db8::1"}}},
+		{ID: "b", Status: agentregistry.StatusOnline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.2", "2001:db8::2", "198.51.100.1"}}},
+		{ID: "c", Status: agentregistry.StatusOffline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.3"}}},
+		{ID: "d", Status: agentregistry.StatusOnline, LastSeenAt: now.Add(-time.Hour), Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.4"}}},
+	})
+	handler := NewHandler(resolver, rules, allocation.NewStore(), access, 30, agents)
+	for _, tc := range []struct{ qtype uint16; first, second string }{
+		{mdns.TypeA, "198.51.100.1", "198.51.100.2"},
+		{mdns.TypeA, "198.51.100.2", "198.51.100.1"},
+		{mdns.TypeAAAA, "2001:db8::1", "2001:db8::2"},
+		{mdns.TypeAAAA, "2001:db8::2", "2001:db8::1"},
+	} {
+		w := &memoryDNSWriter{clientIP: net.ParseIP("203.0.113.10")}
+		q := new(mdns.Msg)
+		q.SetQuestion("unmanaged.example.", tc.qtype)
+		handler.ServeDNS(w, q)
+		if w.response == nil || w.response.Rcode != mdns.RcodeSuccess || len(w.response.Answer) != 2 {
+			t.Fatalf("unexpected response: %v", w.response)
+		}
+		for i, want := range []string{tc.first, tc.second} {
+			var got string
+			switch rr := w.response.Answer[i].(type) {
+			case *mdns.A:
+				got = rr.A.String()
+			case *mdns.AAAA:
+				got = rr.AAAA.String()
+			}
+			if got != want || w.response.Answer[i].Header().Ttl != 10 {
+				t.Fatalf("answer %d: got %v, want %s with TTL 10", i, w.response.Answer[i], want)
+			}
+		}
+	}
+}
