@@ -208,6 +208,7 @@ func TestGamingMultiEdgeAnswers(t *testing.T) {
 func TestGamingExplicitRouteNeverFallsBackToSNI(t *testing.T) {
 	rules, err := domain.NewStore([]domain.Rule{{
 		Domain: "game.example", Mode: domain.ModeRoute,
+		Route: &domain.RoutePolicy{Protocol: "tcp_udp"},
 		ConnectionModes: []string{"gaming"},
 	}})
 	if err != nil {
