@@ -172,8 +172,8 @@ func TestConnectionModesStoredBySourceIP(t *testing.T) {
 	})
 	for ip, expectedMode := range map[string]string{
 		"203.0.113.10": "gaming",
-		"203.0.113.11": "streaming",
-		"203.0.113.12": "smart",
+		"203.0.113.11": "developer",
+		"203.0.113.12": "gaming",
 	} {
 		got, ok := store.Get(net.ParseIP(ip))
 		if !ok || got.ConnectionMode != expectedMode {
