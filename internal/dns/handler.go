@@ -335,7 +335,13 @@ func (h *Handler) handleNormal(
 	w mdns.ResponseWriter,
 	req *mdns.Msg,
 ) {
-	resp, err := h.resolveClient(w, req)
+	var resp *mdns.Msg
+	var err error
+	if h.resolver == nil {
+		err = fmt.Errorf("DNS resolver unavailable")
+	} else {
+		resp, err = h.resolver.Resolve(req)
+	}
 	if err != nil {
 		log.Printf("dns: upstream resolution failed: %v", err)
 		h.serverFailure(w, req)
