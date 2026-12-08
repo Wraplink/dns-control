@@ -154,8 +154,12 @@ For a coordinated shared-mode deployment, set `WRAPLINK_SHARED_ALLOCATIONS_ENABL
 Set the following in the DNS Control environment (replace the example origins and token):
 
 ```dotenv
-DNS_GAMING_EDGE_URLS=https://edge1.example.com,https://edge2.example.com
+DNS_GAMING_EDGE_URLS=https://edge1.example.com:9092,https://edge2.example.com:9092
 DNS_ORIGIN_AGENT_TOKEN=<shared-origin-dns-token>
 ```
 
 Each origin must expose the authenticated POST /api/v1/dns/resolve endpoint over HTTPS and use the same origin DNS token (at least 32 characters). Only configure trusted, administrator-controlled origins. The pool overrides the YAML gaming_edge_urls list when the environment variable is nonempty. Gaming queries do not fall back to local recursive DNS when the pool fails. The DNS response address pool is separately selected from healthy SNI agents; this setting does not enable UDP forwarding.
+
+### Native Edge Agent HTTPS deployment
+
+After Edge Agent PR #74 is merged and deployed, use native `origin_dns.tls.enabled: true`, certificate and key paths, and `origin_dns.allowed_ips` with the actual DNS Control egress addresses. Mount the certificate directory read-only using the Edge Agent `docker-compose.tls.yml` overlay. Configure trusted hostname certificates and restrict TCP/9092 at the edge firewall. No Nginx is needed on standalone DNS Control or native TLS edge nodes. Existing central Platform Nginx is unchanged. See the [Edge Agent setup guide](https://github.com/Wraplink/edge-agent/blob/main/docs/new-agent-setup.md). Never send the shared token over public plaintext HTTP.
