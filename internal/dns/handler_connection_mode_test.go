@@ -171,12 +171,18 @@ func TestGamingMultiEdgeAnswers(t *testing.T) {
 	agents := agentregistry.NewStore()
 	now := time.Now()
 	agents.ReplaceSnapshot([]agentregistry.Agent{
-		{ID: "a", Status: agentregistry.StatusOnline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.1", "2001:db8::1"}}},
+		{ID: "a", Status: agentregistry.StatusOnline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.1", "2001:db8::1", "198.51.100.99"}}},
 		{ID: "b", Status: agentregistry.StatusOnline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.2", "2001:db8::2", "198.51.100.1"}}},
 		{ID: "c", Status: agentregistry.StatusOffline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.3"}}},
 		{ID: "d", Status: agentregistry.StatusOnline, LastSeenAt: now.Add(-time.Hour), Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, AdvertisedIPs: []string{"198.51.100.4"}}},
 	})
-	handler := NewHandler(resolver, rules, allocation.NewStore(), access, 30, agents)
+	leases := allocation.NewStore()
+	leases.ReconcilePolicies([]domain.Rule{{
+		Domain: "route.example", Mode: domain.ModeRoute,
+		Route: &domain.RoutePolicy{DestinationIP: "192.0.2.99", Protocol: "tcp_udp"},
+		Assignment: &domain.RouteAssignment{AgentID: "a", PublicIP: "198.51.100.99", Generation: 1},
+	}})
+	handler := NewHandler(resolver, rules, leases, access, 30, agents)
 	for _, tc := range []struct{ qtype uint16; first, second string }{
 		{mdns.TypeA, "198.51.100.1", "198.51.100.2"},
 		{mdns.TypeA, "198.51.100.2", "198.51.100.1"},
