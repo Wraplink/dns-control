@@ -34,6 +34,7 @@ type Resolver struct {
 	parentToken      string
 	originAgentURL   string
 	originAgentToken string
+	gamingEdges []string
 	httpClient       *http.Client
 }
 
@@ -69,6 +70,11 @@ func (r *Resolver) ResolveOrigin(ctx context.Context, req *mdns.Msg) (*mdns.Msg,
 	if r.originAgentURL == "" {
 		return r.ResolveContext(ctx, req)
 	}
+	return r.resolveEdge(ctx, req, r.originAgentURL)
+}
+
+// resolveEdge sends a DNS wire request to one authenticated edge.
+func (r *Resolver) resolveEdge(ctx context.Context, req *mdns.Msg, endpoint string) (*mdns.Msg, error) {
 	if req == nil || len(req.Question) != 1 {
 		return nil, fmt.Errorf("origin DNS request must have one question")
 	}
@@ -76,7 +82,7 @@ func (r *Resolver) ResolveOrigin(ctx context.Context, req *mdns.Msg) (*mdns.Msg,
 	if err != nil {
 		return nil, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, r.originAgentURL+"/api/v1/dns/resolve", bytes.NewReader(wire))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/api/v1/dns/resolve", bytes.NewReader(wire))
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +108,35 @@ func (r *Resolver) ResolveOrigin(ctx context.Context, req *mdns.Msg) (*mdns.Msg,
 		return nil, fmt.Errorf("agent origin DNS response does not match question")
 	}
 	return &result, nil
+}
+
+// SetGamingEdges configures trusted edge endpoints before serving requests.
+func (r *Resolver) SetGamingEdges(endpoints []string) {
+	r.gamingEdges = nil
+	for _, endpoint := range endpoints {
+		endpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
+		if endpoint != "" {
+			r.gamingEdges = append(r.gamingEdges, endpoint)
+		}
+	}
+}
+
+// ResolveGaming never falls back to local or parent DNS.
+func (r *Resolver) ResolveGaming(ctx context.Context, req *mdns.Msg) (*mdns.Msg, error) {
+	endpoints := r.gamingEdges
+	if len(endpoints) == 0 && r.originAgentURL != "" {
+		endpoints = []string{r.originAgentURL}
+	}
+	for _, endpoint := range endpoints {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		resp, err := r.resolveEdge(ctx, req, endpoint)
+		if err == nil && resp.Rcode != mdns.RcodeServerFailure && resp.Rcode != mdns.RcodeRefused {
+			return resp, nil
+		}
+	}
+	return nil, fmt.Errorf("no available gaming DNS edge")
 }
 
 func (r *Resolver) resolveParent(ctx context.Context, req *mdns.Msg) (*mdns.Msg, error) {
