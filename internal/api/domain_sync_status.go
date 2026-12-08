@@ -9,6 +9,7 @@ import (
 // A successful fetch is not proof of DNS resolution or edge-agent provisioning.
 type DomainSyncStatus struct {
 	mu              sync.RWMutex
+	MaxAge          time.Duration `json:"-"`
 	Enabled         bool       `json:"enabled"`
 	BackendRevision uint64     `json:"backend_revision"`
 	SyncedDomains   int        `json:"synced_domains"`
@@ -55,5 +56,12 @@ func (s *DomainSyncStatus) PoliciesAvailable() bool {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return !s.Enabled || (s.LastSuccess != nil && s.LastError == "")
+	if !s.Enabled {
+		return true
+	}
+	maxAge := s.MaxAge
+	if maxAge <= 0 {
+		maxAge = 45 * time.Second
+	}
+	return s.LastSuccess != nil && s.LastError == "" && time.Since(*s.LastSuccess) < maxAge
 }
