@@ -11,8 +11,14 @@ func TestWildcardPolicies(t *testing.T) {
 		{Domain: "blocked.*.playstation.net", Mode: ModeBlock},
 		{Domain: "blocked.foo.playstation.net", Mode: ModeNormal},
 	})
-	if err != nil { t.Fatal(err) }
-	for _, tc := range []struct { name string; mode Mode; ok bool }{
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		mode Mode
+		ok   bool
+	}{
 		{"us.np.stun.playstation.net", ModeNormal, true},
 		{"STUN.foo.bar.playstation.net.", ModeNormal, true},
 		{"stun.ww.np.cn.s0.playstation.net", ModeHijack, true},
@@ -21,10 +27,16 @@ func TestWildcardPolicies(t *testing.T) {
 		{"foo.playstation.net.evil.org", "", false},
 	} {
 		r, ok := s.Match(tc.name)
-		if ok != tc.ok || r.Mode != tc.mode { t.Errorf("%s: got %v, %v", tc.name, r.Mode, ok) }
+		if ok != tc.ok || r.Mode != tc.mode {
+			t.Errorf("%s: got %v, %v", tc.name, r.Mode, ok)
+		}
 	}
-	if !s.IsBlocked("blocked.foo.playstation.net") { t.Fatal("wildcard block must override exact normal") }
-	if s.IsBlocked("foo.playstation.net") { t.Fatal("unexpected block") }
+	if !s.IsBlocked("blocked.foo.playstation.net") {
+		t.Fatal("wildcard block must override exact normal")
+	}
+	if s.IsBlocked("foo.playstation.net") {
+		t.Fatal("unexpected block")
+	}
 }
 
 func TestInvalidWildcardPolicies(t *testing.T) {
