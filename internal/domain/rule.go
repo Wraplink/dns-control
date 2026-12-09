@@ -54,6 +54,9 @@ func (r Rule) Validate() error {
 	}
 
 	if strings.Contains(r.Domain, "*") {
+		if r.Mode == ModeRoute || r.Mode == ModeHijack {
+			return fmt.Errorf("wildcard domain %q requires a non-allocation policy (normal, block, specific_ip)", r.Domain)
+		}
 		literal := false
 		for _, label := range strings.Split(r.Domain, ".") {
 			if label == "*" {
