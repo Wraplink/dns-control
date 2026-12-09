@@ -81,8 +81,8 @@ func (r Rule) Validate() error {
 	}
 
 	for _, mode := range r.ConnectionModes {
-		if canonicalConnectionMode(mode) != "gaming" && canonicalConnectionMode(mode) != "developer" {
-			return fmt.Errorf("invalid connection_mode %q for domain %q (use gaming or developer)", mode, r.Domain)
+		if canonicalConnectionMode(mode) != "gaming" && canonicalConnectionMode(mode) != "developer" && canonicalConnectionMode(mode) != "proxy" {
+			return fmt.Errorf("invalid connection_mode %q for domain %q (use gaming, developer or proxy)", mode, r.Domain)
 		}
 	}
 
@@ -159,7 +159,7 @@ func (r Rule) Validate() error {
 // AppliesTo reports whether a managed rule should affect the requesting user.
 func (r Rule) AppliesTo(connectionMode string) bool {
 	connectionMode = canonicalConnectionMode(connectionMode)
-	if connectionMode != "gaming" && connectionMode != "developer" {
+	if connectionMode != "gaming" && connectionMode != "developer" && connectionMode != "proxy" {
 		return false
 	}
 	if len(r.ConnectionModes) == 0 {
