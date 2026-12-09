@@ -95,10 +95,12 @@ func (h *Handler) ServeDNS(
 
 	question := req.Question[0]
 	domainName := normalizeDomain(question.Name)
-	rule, matched := h.domains.Match(domainName)
+	mode:=""
+ if enforceAccess {mode=clientAccess.ConnectionMode}
+ rule, matched := h.domains.MatchForMode(domainName,mode)
 
-	// Block policies are global and must precede mode-specific routing.
-	if h.domains.IsBlocked(domainName) {
+	// Applicable blocks precede mode-specific routing.
+	if h.domains.IsBlockedForMode(domainName,mode) {
 		setResolutionMode(w, string(domain.ModeBlock))
 		resp := new(mdns.Msg)
 		resp.SetRcode(req, mdns.RcodeRefused)
@@ -358,7 +360,9 @@ func (h *Handler) denyBlockedAlias(w mdns.ResponseWriter, req, resp *mdns.Msg) b
 		if !ok {
 			continue
 		}
-		if h.domains.IsBlocked(alias.Target) {
+		mode:=""
+ if h.entitlements!=nil && !(h.allowLoopbackQueries && isLoopbackDNSClient(w)){if item,ok:=h.entitlements.Get(responseWriterIP(w));ok{mode=item.ConnectionMode}}
+ if h.domains.IsBlockedForMode(alias.Target,mode) {
 			setResolutionMode(w, string(domain.ModeBlock))
 			denied := new(mdns.Msg)
 			denied.SetRcode(req, mdns.RcodeRefused)
