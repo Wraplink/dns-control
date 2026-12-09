@@ -71,6 +71,18 @@ func (s *Store) Match(domain string) (Rule, bool) {
 		return rule, true
 	}
 
+	// Explicit wildcard patterns precede implicit parent-domain matching.
+	var best Rule
+	found := false
+	for pattern, rule := range s.rules {
+		if strings.Contains(pattern, "*") && wildcardMatch(pattern, domain) && (!found || moreSpecific(pattern, best.Domain)) {
+			best, found = rule, true
+		}
+	}
+	if found {
+		return best, true
+	}
+
 	// Then parent-domain matching.
 	//
 	// Example:
@@ -111,6 +123,11 @@ func (s *Store) IsBlocked(name string) bool {
 	name = normalizeDomain(name)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	for pattern, rule := range s.rules {
+		if rule.Mode == ModeBlock && strings.Contains(pattern, "*") && wildcardMatch(pattern, name) {
+			return true
+		}
+	}
 	for {
 		if rule, ok := s.rules[name]; ok && rule.Mode == ModeBlock {
 			return true
@@ -134,4 +151,37 @@ func (s *Store) List() []Rule {
 	}
 
 	return result
+}
+
+// wildcardMatch matches complete labels; each star consumes one or more labels.
+// Dynamic programming bounds work even for patterns with multiple stars.
+func wildcardMatch(pattern, name string) bool {
+	p, n := strings.Split(pattern, "."), strings.Split(name, ".")
+	prev := make([]bool, len(n)+1)
+	prev[0] = true
+	for _, label := range p {
+		next := make([]bool, len(n)+1)
+		for j := 1; j <= len(n); j++ {
+			if label == "*" {
+				next[j] = n[j-1] != "" && (prev[j-1] || next[j-1])
+			} else {
+				next[j] = prev[j-1] && label == n[j-1]
+			}
+		}
+		prev = next
+	}
+	return prev[len(n)]
+}
+
+// Prefer more literal labels, then fewer stars, then lexical order.
+func moreSpecific(a, b string) bool {
+	as, bs := strings.Count(a, "*"), strings.Count(b, "*")
+	al, bl := strings.Count(a, ".")+1-as, strings.Count(b, ".")+1-bs
+	if al != bl {
+		return al > bl
+	}
+	if as != bs {
+		return as < bs
+	}
+	return a < b
 }

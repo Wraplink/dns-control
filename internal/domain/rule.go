@@ -53,6 +53,25 @@ func (r Rule) Validate() error {
 		return fmt.Errorf("domain cannot be empty")
 	}
 
+	if strings.Contains(r.Domain, "*") {
+		if r.Mode == ModeRoute || r.Mode == ModeHijack {
+			return fmt.Errorf("wildcard domain %q requires a non-allocation policy (normal, block, specific_ip)", r.Domain)
+		}
+		literal := false
+		for _, label := range strings.Split(r.Domain, ".") {
+			if label == "*" {
+				continue
+			}
+			if label == "" || strings.Contains(label, "*") {
+				return fmt.Errorf("invalid wildcard domain %q", r.Domain)
+			}
+			literal = true
+		}
+		if !literal || len(r.Domain) > 253 {
+			return fmt.Errorf("invalid wildcard domain %q", r.Domain)
+		}
+	}
+
 	if !r.Mode.Valid() {
 		return fmt.Errorf(
 			"invalid mode %q for domain %q",
