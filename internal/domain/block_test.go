@@ -47,3 +47,22 @@ func TestAncestorBlockOverridesSpecificPolicies(t *testing.T) {
 		t.Fatal("removed ancestor block remained active")
 	}
 }
+
+func TestBlockScopesIncludeGlobalAndApplicableAncestors(t *testing.T) {
+	store, err := NewStore([]Rule{
+		{Domain: "example.com", Mode: ModeBlock, ConnectionModes: []string{"developer", "proxy"}},
+		{Domain: "child.example.com", Mode: ModeNormal},
+		{Domain: "global.example", Mode: ModeBlock},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"gaming", "developer", "proxy"} {
+		if got, want := store.IsBlockedForMode("child.example.com", mode), mode != "gaming"; got != want {
+			t.Errorf("scoped ancestor block in %s = %v, want %v", mode, got, want)
+		}
+		if !store.IsBlockedForMode("global.example", mode) {
+			t.Errorf("global block missing in %s", mode)
+		}
+	}
+}

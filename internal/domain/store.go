@@ -61,14 +61,14 @@ func (s *Store) Get(domain string) (Rule, bool) {
 }
 
 func (s *Store) Match(domain string) (Rule, bool) {
-	return s.MatchForMode(domain,"")
+	return s.MatchForMode(domain, "")
 }
-func (s *Store) MatchForMode(domain,mode string)(Rule,bool){
- domain=normalizeDomain(domain)
- s.mu.RLock()
- defer s.mu.RUnlock()
- applies:=func(r Rule)bool{if mode==""{return len(r.ConnectionModes)==0};return r.AppliesTo(mode)}
- // Exact match first.
+func (s *Store) MatchForMode(domain, mode string) (Rule, bool) {
+	domain = normalizeDomain(domain)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	applies := func(r Rule) bool { return r.AppliesTo(mode) }
+	// Exact match first.
 	if rule, ok := s.rules[domain]; ok && applies(rule) {
 		return rule, true
 	}
@@ -122,12 +122,12 @@ func (s *Store) MatchForMode(domain,mode string)(Rule,bool){
 
 // IsBlocked gives any matching ancestor block priority over routing policies.
 func (s *Store) IsBlocked(name string) bool {
-	return s.IsBlockedForMode(name,"")
+	return s.IsBlockedForMode(name, "")
 }
-func(s *Store) IsBlockedForMode(name,mode string)bool{
- name=normalizeDomain(name)
- applies:=func(r Rule)bool{if mode==""{return len(r.ConnectionModes)==0};return r.AppliesTo(mode)}
- s.mu.RLock()
+func (s *Store) IsBlockedForMode(name, mode string) bool {
+	name = normalizeDomain(name)
+	applies := func(r Rule) bool { return r.AppliesTo(mode) }
+	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for pattern, rule := range s.rules {
 		if rule.Mode == ModeBlock && applies(rule) && strings.Contains(pattern, "*") && wildcardMatch(pattern, name) {

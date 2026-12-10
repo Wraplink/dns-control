@@ -95,12 +95,14 @@ func (h *Handler) ServeDNS(
 
 	question := req.Question[0]
 	domainName := normalizeDomain(question.Name)
-	mode:=""
- if enforceAccess {mode=clientAccess.ConnectionMode}
- rule, matched := h.domains.MatchForMode(domainName,mode)
+	mode := ""
+	if enforceAccess {
+		mode = clientAccess.ConnectionMode
+	}
+	rule, matched := h.domains.MatchForMode(domainName, mode)
 
 	// Applicable blocks precede mode-specific routing.
-	if h.domains.IsBlockedForMode(domainName,mode) {
+	if h.domains.IsBlockedForMode(domainName, mode) {
 		setResolutionMode(w, string(domain.ModeBlock))
 		resp := new(mdns.Msg)
 		resp.SetRcode(req, mdns.RcodeRefused)
@@ -111,7 +113,7 @@ func (h *Handler) ServeDNS(
 	if enforceAccess && clientAccess.ConnectionMode == "gaming" {
 		if matched && rule.Mode == domain.ModeNormal && rule.AppliesTo(clientAccess.ConnectionMode) {
 			setResolutionMode(w, "normal")
-			h.handleNormal(w, req)
+			h.handleNormal(w, req, mode)
 			return
 		}
 		setResolutionMode(w, "gaming")
@@ -121,14 +123,7 @@ func (h *Handler) ServeDNS(
 
 	if !matched || rule.Mode == domain.ModeNormal {
 		setResolutionMode(w, "normal")
-		h.handleNormal(w, req)
-		return
-	}
-
-	if enforceAccess && !rule.AppliesTo(clientAccess.ConnectionMode) {
-		// The requested policy does not apply to this client's connection mode.
-		setResolutionMode(w, "normal")
-		h.handleNormal(w, req)
+		h.handleNormal(w, req, mode)
 		return
 	}
 
@@ -139,11 +134,11 @@ func (h *Handler) ServeDNS(
 		resp.SetRcode(req, mdns.RcodeRefused)
 		_ = w.WriteMsg(resp)
 	case domain.ModeHijack:
-		h.handleHijack(w, req, rule.Domain)
+		h.handleHijack(w, req, rule.Domain, mode)
 	case domain.ModeRoute:
 		h.handleRoute(w, req, rule.Domain)
 	case domain.ModeSpecificIP:
-		h.handleSpecificIP(w, req, rule.SpecificIP)
+		h.handleSpecificIP(w, req, rule.SpecificIP, mode)
 	default:
 		setResolutionMode(w, "normal")
 		log.Printf(
@@ -151,13 +146,14 @@ func (h *Handler) ServeDNS(
 			rule.Mode,
 			domainName,
 		)
-		h.handleNormal(w, req)
+		h.handleNormal(w, req, mode)
 	}
 }
 
 // handleGaming synthesizes shared SNI edge addresses for address queries.
 // Explicit normal and block rules are handled separately by ServeDNS.
 func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
+	const mode = "gaming"
 	q := req.Question[0]
 	if len(req.Question) != 1 || q.Qclass != mdns.ClassINET {
 		h.serverFailure(w, req)
@@ -180,7 +176,7 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 			h.serverFailure(w, req)
 			return
 		}
-		if h.denyBlockedAlias(w, req, resp) {
+		if h.denyBlockedAlias(w, req, resp, mode) {
 			return
 		}
 		// Remove address glue and service hints that could bypass edge routing.
@@ -195,7 +191,7 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 		resp.Ns = slices.DeleteFunc(resp.Ns, filter)
 		resp.Extra = slices.DeleteFunc(resp.Extra, filter)
 		resp.AuthenticatedData = false
-		h.writeForwardedResponse(w, req, resp)
+		h.writeForwardedResponse(w, req, resp, mode)
 		return
 	}
 	if h.resolver == nil || h.agents == nil {
@@ -209,13 +205,13 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 		h.serverFailure(w, req)
 		return
 	}
-	if h.denyBlockedAlias(w, req, origin) {
+	if h.denyBlockedAlias(w, req, origin, mode) {
 		return
 	}
 	if origin.Rcode != mdns.RcodeSuccess {
 		resp := new(mdns.Msg)
 		resp.SetRcode(req, origin.Rcode)
-		h.writeForwardedResponse(w, req, resp)
+		h.writeForwardedResponse(w, req, resp, mode)
 		return
 	}
 	// Do not invent addresses for nonexistent or addressless names.
@@ -261,7 +257,7 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 			h.serverFailure(w, req)
 			return
 		}
-		if h.denyBlockedAlias(w, req, other) {
+		if h.denyBlockedAlias(w, req, other, mode) {
 			return
 		}
 		if other.Rcode != mdns.RcodeSuccess || !hasAddress(other, alternate.Question[0]) {
@@ -309,7 +305,7 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 			resp.Answer = append(resp.Answer, &mdns.AAAA{Hdr: hdr, AAAA: ip.To16()})
 		}
 	}
-	h.writeForwardedResponse(w, req, resp)
+	h.writeForwardedResponse(w, req, resp, mode)
 }
 
 // gamingClient identifies authorized gaming requests requiring edge resolution.
@@ -336,6 +332,7 @@ func (h *Handler) resolveClient(w mdns.ResponseWriter, req *mdns.Msg) (*mdns.Msg
 func (h *Handler) handleNormal(
 	w mdns.ResponseWriter,
 	req *mdns.Msg,
+	mode string,
 ) {
 	var resp *mdns.Msg
 	var err error
@@ -350,19 +347,17 @@ func (h *Handler) handleNormal(
 		return
 	}
 
-	h.writeForwardedResponse(w, req, resp)
+	h.writeForwardedResponse(w, req, resp, mode)
 }
 
 // denyBlockedAlias rejects upstream aliases before their addresses are exposed.
-func (h *Handler) denyBlockedAlias(w mdns.ResponseWriter, req, resp *mdns.Msg) bool {
+func (h *Handler) denyBlockedAlias(w mdns.ResponseWriter, req, resp *mdns.Msg, mode string) bool {
 	for _, rr := range resp.Answer {
 		alias, ok := rr.(*mdns.CNAME)
 		if !ok {
 			continue
 		}
-		mode:=""
- if h.entitlements!=nil && !(h.allowLoopbackQueries && isLoopbackDNSClient(w)){if item,ok:=h.entitlements.Get(responseWriterIP(w));ok{mode=item.ConnectionMode}}
- if h.domains.IsBlockedForMode(alias.Target,mode) {
+		if h.domains.IsBlockedForMode(alias.Target, mode) {
 			setResolutionMode(w, string(domain.ModeBlock))
 			denied := new(mdns.Msg)
 			denied.SetRcode(req, mdns.RcodeRefused)
@@ -373,8 +368,8 @@ func (h *Handler) denyBlockedAlias(w mdns.ResponseWriter, req, resp *mdns.Msg) b
 	return false
 }
 
-func (h *Handler) writeForwardedResponse(w mdns.ResponseWriter, req, resp *mdns.Msg) {
-	if h.denyBlockedAlias(w, req, resp) {
+func (h *Handler) writeForwardedResponse(w mdns.ResponseWriter, req, resp *mdns.Msg, mode string) {
+	if h.denyBlockedAlias(w, req, resp, mode) {
 		return
 	}
 
@@ -395,6 +390,7 @@ func (h *Handler) handleHijack(
 	w mdns.ResponseWriter,
 	req *mdns.Msg,
 	domainName string,
+	mode string,
 ) {
 	qtype := req.Question[0].Qtype
 	if h.resolver != nil && (h.gamingClient(w) || h.resolver.originAgentURL != "" || qtype == mdns.TypeAAAA) {
@@ -408,7 +404,7 @@ func (h *Handler) handleHijack(
 			h.serverFailure(w, req)
 			return
 		}
-		if h.denyBlockedAlias(w, req, resp) {
+		if h.denyBlockedAlias(w, req, resp, mode) {
 			return
 		}
 		if (qtype == mdns.TypeA || qtype == mdns.TypeAAAA) && resp.Rcode == mdns.RcodeSuccess {
@@ -416,7 +412,7 @@ func (h *Handler) handleHijack(
 				return
 			}
 		}
-		h.writeForwardedResponse(w, req, resp)
+		h.writeForwardedResponse(w, req, resp, mode)
 		return
 	}
 
@@ -430,7 +426,7 @@ func (h *Handler) handleHijack(
 			return
 		}
 		setResolutionMode(w, "normal")
-		h.handleNormal(w, req)
+		h.handleNormal(w, req, mode)
 		return
 	}
 
@@ -659,7 +655,7 @@ func normalizeDomain(value string) string {
 	return strings.ToLower(value)
 }
 
-func (h *Handler) handleSpecificIP(w mdns.ResponseWriter, req *mdns.Msg, address string) {
+func (h *Handler) handleSpecificIP(w mdns.ResponseWriter, req *mdns.Msg, address, mode string) {
 	ip := net.ParseIP(address)
 	if ip == nil {
 		h.serverFailure(w, req)
@@ -679,7 +675,7 @@ func (h *Handler) handleSpecificIP(w mdns.ResponseWriter, req *mdns.Msg, address
 		}
 	default:
 		setResolutionMode(w, "normal")
-		h.handleNormal(w, req)
+		h.handleNormal(w, req, mode)
 		return
 	}
 	resp := new(mdns.Msg)
