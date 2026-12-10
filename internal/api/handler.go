@@ -186,7 +186,18 @@ func (h *Handler) auth(next http.Handler) http.Handler {
 	})
 }
 
+func requireEdgeQuota(w http.ResponseWriter, r *http.Request) bool {
+	if os.Getenv("WRAPLINK_REQUIRE_SHARED_EDGE_QUOTA") != "true" || r.Header.Get("X-WrapLink-Edge-Quota") == "v1" {
+		return true
+	}
+	writeJSON(w, http.StatusUpgradeRequired, map[string]any{"error": "shared edge quota capability required"})
+	return false
+}
+
 func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
+	if !requireEdgeQuota(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -224,6 +235,9 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) poll(w http.ResponseWriter, r *http.Request) {
+	if !requireEdgeQuota(w, r) {
+		return
+	}
 	if h.sharedAllocations {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "allocations are managed by backend"})
 		return
@@ -266,6 +280,9 @@ func (h *Handler) poll(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
+	if !requireEdgeQuota(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return

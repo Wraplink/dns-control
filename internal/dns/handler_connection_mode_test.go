@@ -240,10 +240,9 @@ func TestGamingMultiEdgeAnswers(t *testing.T) {
 	}
 }
 
-func TestBlockOverridesAllConnectionModes(t *testing.T) {
+func TestGlobalBlockOverridesAllConnectionModes(t *testing.T) {
 	rules, err := domain.NewStore([]domain.Rule{{
 		Domain: "blocked.example", Mode: domain.ModeBlock,
-		ConnectionModes: []string{"developer"},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -291,7 +290,7 @@ func TestBlockedCNAMEAnswer(t *testing.T) {
 			&mdns.A{Hdr: mdns.RR_Header{Name: target, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 30}, A: net.ParseIP("192.0.2.10")},
 		}
 		w := &memoryDNSWriter{clientIP: net.ParseIP("203.0.113.10")}
-		h.writeForwardedResponse(w, q, resp)
+		h.writeForwardedResponse(w, q, resp, "gaming")
 		if w.response == nil {
 			t.Fatal("missing response")
 		}

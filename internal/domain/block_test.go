@@ -47,3 +47,43 @@ func TestAncestorBlockOverridesSpecificPolicies(t *testing.T) {
 		t.Fatal("removed ancestor block remained active")
 	}
 }
+
+func TestBlockScopesIncludeGlobalAndApplicableAncestors(t *testing.T) {
+	store, err := NewStore([]Rule{
+		{Domain: "example.com", Mode: ModeBlock, ConnectionModes: []string{"developer", "proxy"}},
+		{Domain: "child.example.com", Mode: ModeNormal},
+		{Domain: "global.example", Mode: ModeBlock},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"gaming", "developer", "proxy"} {
+		if got, want := store.IsBlockedForMode("child.example.com", mode), mode != "gaming"; got != want {
+			t.Errorf("scoped ancestor block in %s = %v, want %v", mode, got, want)
+		}
+		if !store.IsBlockedForMode("global.example", mode) {
+			t.Errorf("global block missing in %s", mode)
+		}
+	}
+}
+
+func TestManagedBlocksKeepRoutingAndApplyScopes(t *testing.T) {
+	store, err := NewStore(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routing := []Rule{{Domain: "shared.example", Mode: ModeNormal}}
+	blocks := []Rule{{Domain: "shared.example", Mode: ModeBlock, ConnectionModes: []string{"gaming"}}, {Domain: "global.example", Mode: ModeBlock}}
+	if err := store.ReplaceSnapshot(routing, blocks); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := store.MatchForMode("shared.example", "developer"); !ok || r.Mode != ModeNormal {
+		t.Fatal("managed block replaced routing policy")
+	}
+	if !store.IsBlockedForMode("sub.shared.example", "gaming") || store.IsBlockedForMode("shared.example", "developer") {
+		t.Fatal("incorrect managed block scope")
+	}
+	if !store.IsBlockedForMode("global.example", "developer") {
+		t.Fatal("global managed block missing")
+	}
+}

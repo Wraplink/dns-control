@@ -7,8 +7,9 @@ import (
 )
 
 type Store struct {
-	mu    sync.RWMutex
-	rules map[string]Rule
+	mu            sync.RWMutex
+	rules         map[string]Rule
+	managedBlocks map[string]Rule
 }
 
 func NewStore(rules []Rule) (*Store, error) {
@@ -39,12 +40,27 @@ func NewStore(rules []Rule) (*Store, error) {
 // Replace atomically publishes a validated domain-policy snapshot.
 // Invalid or duplicate policies leave the current snapshot unchanged.
 func (s *Store) Replace(rules []Rule) error {
+	return s.ReplaceSnapshot(rules, nil)
+}
+
+// ReplaceSnapshot keeps managed blocks separate from allocation policies.
+func (s *Store) ReplaceSnapshot(rules, blocks []Rule) error {
+	managed, err := NewStore(blocks)
+	if err != nil {
+		return err
+	}
+	for _, rule := range managed.rules {
+		if rule.Mode != ModeBlock {
+			return fmt.Errorf("invalid managed block %q", rule.Domain)
+		}
+	}
 	next, err := NewStore(rules)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	s.rules = next.rules
+	s.managedBlocks = managed.rules
 	s.mu.Unlock()
 	return nil
 }
@@ -61,13 +77,15 @@ func (s *Store) Get(domain string) (Rule, bool) {
 }
 
 func (s *Store) Match(domain string) (Rule, bool) {
+	return s.MatchForMode(domain, "")
+}
+func (s *Store) MatchForMode(domain, mode string) (Rule, bool) {
 	domain = normalizeDomain(domain)
-
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-
+	applies := func(r Rule) bool { return r.AppliesTo(mode) }
 	// Exact match first.
-	if rule, ok := s.rules[domain]; ok {
+	if rule, ok := s.rules[domain]; ok && applies(rule) {
 		return rule, true
 	}
 
@@ -75,7 +93,7 @@ func (s *Store) Match(domain string) (Rule, bool) {
 	var best Rule
 	found := false
 	for pattern, rule := range s.rules {
-		if strings.Contains(pattern, "*") && wildcardMatch(pattern, domain) && (!found || moreSpecific(pattern, best.Domain)) {
+		if applies(rule) && strings.Contains(pattern, "*") && wildcardMatch(pattern, domain) && (!found || moreSpecific(pattern, best.Domain)) {
 			best, found = rule, true
 		}
 	}
@@ -110,7 +128,7 @@ func (s *Store) Match(domain string) (Rule, bool) {
 
 		domain = domain[index+1:]
 
-		if rule, ok := s.rules[domain]; ok {
+		if rule, ok := s.rules[domain]; ok && applies(rule) {
 			return rule, true
 		}
 	}
@@ -120,16 +138,23 @@ func (s *Store) Match(domain string) (Rule, bool) {
 
 // IsBlocked gives any matching ancestor block priority over routing policies.
 func (s *Store) IsBlocked(name string) bool {
+	return s.IsBlockedForMode(name, "")
+}
+func (s *Store) IsBlockedForMode(name, mode string) bool {
 	name = normalizeDomain(name)
+	applies := func(r Rule) bool { return r.AppliesTo(mode) }
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for pattern, rule := range s.rules {
-		if rule.Mode == ModeBlock && strings.Contains(pattern, "*") && wildcardMatch(pattern, name) {
+		if rule.Mode == ModeBlock && applies(rule) && strings.Contains(pattern, "*") && wildcardMatch(pattern, name) {
 			return true
 		}
 	}
 	for {
-		if rule, ok := s.rules[name]; ok && rule.Mode == ModeBlock {
+		if rule, ok := s.managedBlocks[name]; ok && applies(rule) {
+			return true
+		}
+		if rule, ok := s.rules[name]; ok && rule.Mode == ModeBlock && applies(rule) {
 			return true
 		}
 		i := strings.IndexByte(name, '.')

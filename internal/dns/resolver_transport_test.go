@@ -69,7 +69,7 @@ func TestResolverRetriesTruncatedUDPOverTCP(t *testing.T) {
 		clientQuery := req.Copy().SetEdns0(size, false)
 		writer := &memoryDNSWriter{clientIP: net.IPv4(127, 0, 0, 1)}
 		NewHandler(NewResolver([]string{listener.Addr().String()}), nil, nil, nil, 30).
-			handleNormal(writer, clientQuery)
+			handleNormal(writer, clientQuery, "gaming")
 		response := writer.response
 		if response == nil || response.Truncated != (size == 512) || len(response.Answer) != 1 {
 			t.Fatalf("unexpected UDP response for size %d: %v", size, response)

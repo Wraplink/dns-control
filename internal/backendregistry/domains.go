@@ -10,8 +10,9 @@ import (
 )
 
 type DomainSnapshot struct {
-	Revision uint64        `json:"revision"`
-	Domains  []domain.Rule `json:"domains"`
+	Revision      uint64        `json:"revision"`
+	Domains       []domain.Rule `json:"domains"`
+	ManagedBlocks []domain.Rule `json:"managed_blocks"`
 }
 
 func (c *Client) FetchDomains(ctx context.Context) (DomainSnapshot, error) {
