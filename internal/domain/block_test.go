@@ -66,3 +66,24 @@ func TestBlockScopesIncludeGlobalAndApplicableAncestors(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedBlocksKeepRoutingAndApplyScopes(t *testing.T) {
+	store, err := NewStore(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routing := []Rule{{Domain: "shared.example", Mode: ModeNormal}}
+	blocks := []Rule{{Domain: "shared.example", Mode: ModeBlock, ConnectionModes: []string{"gaming"}}, {Domain: "global.example", Mode: ModeBlock}}
+	if err := store.ReplaceSnapshot(routing, blocks); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := store.MatchForMode("shared.example", "developer"); !ok || r.Mode != ModeNormal {
+		t.Fatal("managed block replaced routing policy")
+	}
+	if !store.IsBlockedForMode("sub.shared.example", "gaming") || store.IsBlockedForMode("shared.example", "developer") {
+		t.Fatal("incorrect managed block scope")
+	}
+	if !store.IsBlockedForMode("global.example", "developer") {
+		t.Fatal("global managed block missing")
+	}
+}

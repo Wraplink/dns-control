@@ -7,8 +7,9 @@ import (
 )
 
 type Store struct {
-	mu    sync.RWMutex
-	rules map[string]Rule
+	mu            sync.RWMutex
+	rules         map[string]Rule
+	managedBlocks map[string]Rule
 }
 
 func NewStore(rules []Rule) (*Store, error) {
@@ -39,12 +40,27 @@ func NewStore(rules []Rule) (*Store, error) {
 // Replace atomically publishes a validated domain-policy snapshot.
 // Invalid or duplicate policies leave the current snapshot unchanged.
 func (s *Store) Replace(rules []Rule) error {
+	return s.ReplaceSnapshot(rules, nil)
+}
+
+// ReplaceSnapshot keeps managed blocks separate from allocation policies.
+func (s *Store) ReplaceSnapshot(rules, blocks []Rule) error {
+	managed, err := NewStore(blocks)
+	if err != nil {
+		return err
+	}
+	for _, rule := range managed.rules {
+		if rule.Mode != ModeBlock {
+			return fmt.Errorf("invalid managed block %q", rule.Domain)
+		}
+	}
 	next, err := NewStore(rules)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	s.rules = next.rules
+	s.managedBlocks = managed.rules
 	s.mu.Unlock()
 	return nil
 }
@@ -135,6 +151,9 @@ func (s *Store) IsBlockedForMode(name, mode string) bool {
 		}
 	}
 	for {
+		if rule, ok := s.managedBlocks[name]; ok && applies(rule) {
+			return true
+		}
 		if rule, ok := s.rules[name]; ok && rule.Mode == ModeBlock && applies(rule) {
 			return true
 		}
