@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"github.com/wraplink/dns-control/internal/protection"
 	"log"
 	"os"
 	"strconv"
@@ -37,6 +38,9 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
+	if err := protection.Start(context.Background(), "dns", cfg.Node.ID, cfg.Backend.URL, cfg.Backend.ControlKey); err != nil {
+		log.Fatalf("content protection configuration: %v", err)
+	}
 	log.Printf("dns-control starting")
 	log.Printf("dns: listen %s upstream=%v ttl=%d", cfg.DNS.Listen, cfg.DNS.Upstream, cfg.DNS.TTL)
 	log.Printf("api: listen %s", cfg.API.Listen)

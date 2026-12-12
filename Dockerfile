@@ -20,6 +20,7 @@ COPY config.yaml.example /etc/dns-control/config.yaml
 # Docker named volumes inherit this writable directory on first creation.
 COPY --from=builder --chown=10001:10001 /out/dns-query-spool /var/lib/wraplink/dns-query-spool
 
+COPY --from=builder --chown=10001:10001 /out/dns-query-spool /var/lib/content-protection
 USER 10001:10001
 
 EXPOSE 8053/udp
