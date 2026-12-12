@@ -3,6 +3,7 @@ package dns
 import (
 	"context"
 	"fmt"
+	"github.com/wraplink/dns-control/internal/protection"
 	"log"
 	"net"
 	"slices"
@@ -111,6 +112,47 @@ func (h *Handler) ServeDNS(
 		return
 	}
 
+	state := protection.Current()
+	if state.Active(mode) {
+		if len(req.Question) != 1 {
+			refuse(w, req)
+			return
+		}
+		// Service labels (_tcp, _acme-challenge) are not IDNA host labels.
+		name := domainName
+		for strings.HasPrefix(name, "_") {
+			_, name, _ = strings.Cut(name, ".")
+		}
+		var result protection.Result
+		if strings.Contains(name, ".") {
+			result = state.Check(mode, name)
+		} else if !state.Ready(mode) {
+			result.Unavailable = true
+		}
+		if name != domainName && result.Target != "" {
+			result.Target = ""
+		}
+		protection.Record(result)
+		if result.Unavailable {
+			h.serverFailure(w, req)
+			return
+		}
+		if result.Deny {
+			refuse(w, req)
+			return
+		}
+		if result.Target != "" {
+			if h.domains.IsBlockedForMode(result.Target, mode) {
+				refuse(w, req)
+				return
+			}
+			if enforceAccess && mode != "proxy" && h.ObserveActivity != nil {
+				h.ObserveActivity(clientAccess.EntitlementID, time.Now().UTC())
+			}
+			h.restricted(w, req, mode, result.Target)
+			return
+		}
+	}
 	if enforceAccess && mode != "proxy" && h.ObserveActivity != nil {
 		h.ObserveActivity(clientAccess.EntitlementID, time.Now().UTC())
 	}
@@ -357,11 +399,29 @@ func (h *Handler) handleNormal(
 // denyBlockedAlias rejects upstream aliases before their addresses are exposed.
 func (h *Handler) denyBlockedAlias(w mdns.ResponseWriter, req, resp *mdns.Msg, mode string) bool {
 	for _, rr := range resp.Answer {
-		alias, ok := rr.(*mdns.CNAME)
-		if !ok {
+		var target string
+		switch a := rr.(type) {
+		case *mdns.CNAME:
+			target = a.Target
+		case *mdns.HTTPS:
+			if protection.Current().Active(mode) {
+				target = a.Target
+			}
+		case *mdns.SVCB:
+			if protection.Current().Active(mode) {
+				target = a.Target
+			}
+		default:
 			continue
 		}
-		if h.domains.IsBlockedForMode(alias.Target, mode) {
+		if target == "" || target == "." {
+			continue
+		}
+		result := protection.Current().Check(mode, target)
+		if result.Deny || result.Target != "" || h.domains.IsBlockedForMode(target, mode) {
+			if result.Deny || result.Target != "" {
+				protection.Record(protection.Result{Deny: true})
+			}
 			setResolutionMode(w, string(domain.ModeBlock))
 			denied := new(mdns.Msg)
 			denied.SetRcode(req, mdns.RcodeRefused)
