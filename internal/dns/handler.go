@@ -19,6 +19,7 @@ import (
 )
 
 type Handler struct {
+	ObserveActivity      func(string, time.Time)
 	resolver             *Resolver
 	agents               *agentregistry.Store
 	domains              *domain.Store
@@ -110,6 +111,9 @@ func (h *Handler) ServeDNS(
 		return
 	}
 
+	if enforceAccess && mode != "proxy" && h.ObserveActivity != nil {
+		h.ObserveActivity(clientAccess.EntitlementID, time.Now().UTC())
+	}
 	if enforceAccess && clientAccess.ConnectionMode == "gaming" {
 		if matched && rule.Mode == domain.ModeNormal && rule.AppliesTo(clientAccess.ConnectionMode) {
 			setResolutionMode(w, "normal")
