@@ -310,7 +310,8 @@ func TestReporterPermanentRejectionDropsBatchAndContinues(t *testing.T) {
 		}
 	}
 	reporter.Enqueue(Event{EventID: "valid", ObservedAt: time.Now().UTC(), Domain: "example.org", QType: "A", RCode: "NOERROR", ResolutionMode: "normal"})
-	for !secondDelivered.Load() {
+	// Wait for the client to process the response before canceling its request.
+	for !secondDelivered.Load() || reporter.Delivered() == 0 {
 		select {
 		case <-deadline:
 			cancel()
