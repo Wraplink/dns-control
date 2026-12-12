@@ -152,6 +152,11 @@ func main() {
 	dnsHandler.SetPolicyAvailability(syncStatus.PoliciesAvailable)
 	dnsHandler.SetAgentMaxAge(cfg.Agent.OfflineAfter)
 	dnsHandler.SetAllowLoopbackQueries(cfg.DNS.AllowLoopbackQueries)
+	if cfg.Backend.Enabled() && cfg.Node.Enabled() {
+		activity := new(queryreport.Activity)
+		dnsHandler.ObserveActivity = activity.Observe
+		go activity.Run(context.Background(), cfg.Backend.URL, cfg.Backend.ControlKey, cfg.Node.ID)
+	}
 	var servingHandler mdns.Handler = dnsHandler
 	if cfg.Backend.Enabled() && cfg.Node.Enabled() && os.Getenv("WRAPLINK_DNS_QUERY_REPORT_ENABLED") == "true" {
 		reporter := queryreport.New(cfg.Backend.URL, cfg.Backend.ControlKey, cfg.Node.ID, 8192)
