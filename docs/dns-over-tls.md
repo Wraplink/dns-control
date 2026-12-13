@@ -2,6 +2,71 @@
 
 This guide applies to standalone dns-control deployments using the repository's Docker Compose files. DoT terminates TLS natively in dns-control; no Nginx is required. Existing UDP/TCP DNS on port 53 remains available.
 
+## 0. Prepare the host: release DNS port 53 (Debian 13)
+
+For both plain DNS and DoT deployments, Docker must be able to publish TCP and UDP port 53. If deployment fails with `failed to bind host port 0.0.0.0:53/tcp: address already in use`, inspect the owner:
+
+```sh
+sudo ss -lntup '( sport = :53 )'
+```
+
+If systemd-resolved owns 127.0.0.53:53 or 127.0.0.54:53, disable only its stub listener. Keep systemd-resolved running. If another service owns the port, investigate that service instead; do not blindly stop it. On an existing DNS node, schedule a maintenance window and ensure alternative DNS is available.
+
+First confirm that systemd-resolved has reachable upstream DNS servers independent of dns-control:
+
+```sh
+resolvectl status
+cat /run/systemd/resolve/resolv.conf
+```
+
+Do not proceed if there are no usable upstream resolvers. If another network manager owns /etc/resolv.conf, coordinate the change with that manager. As root, back up the original resolver configuration (including symlink identity) and create a dedicated drop-in. Do not overwrite an existing backup or drop-in; inspect them first.
+
+```sh
+sudo cp -an /etc/resolv.conf /etc/resolv.conf.wraplink.bak
+sudo mkdir -p /etc/systemd/resolved.conf.d
+sudoedit /etc/systemd/resolved.conf.d/99-wraplink.conf
+```
+
+Set the drop-in contents:
+
+```ini
+[Resolve]
+DNSStubListener=no
+```
+
+Switch host DNS to the upstream resolver file before restarting the service:
+
+```sh
+sudo ln -sfn /run/systemd/resolve/resolv.conf /etc/resolv.conf
+sudo systemctl restart systemd-resolved
+getent hosts github.com
+sudo ss -lntup '( sport = :53 )'
+```
+
+Verify host DNS resolution works and port 53 is free before first deployment. Port 5355 (LLMNR) is unrelated. No Docker restart or reboot is needed. The upstream resolver file bypasses the local stub and may not preserve per-link split DNS behavior; review this on hosts using VPN or split DNS.
+
+Deploy from the repository root using `sudo bash scripts/deploy.sh` (configure TLS first if required). Verify both transports:
+
+```sh
+sudo ss -lntup '( sport = :53 or sport = :853 )'
+dig @127.0.0.1 example.com A
+dig @127.0.0.1 example.com A +tcp
+```
+
+Expect a response consistent with client authorization and DNS policy. TCP 853 is optional.
+
+**Rollback:** If host resolution fails, or the host no longer needs to publish DNS port 53, stop dns-control first (this interrupts client DNS), then restore the original resolver configuration. Only remove the drop-in created above.
+
+```sh
+docker stop dns-control
+sudo rm /etc/systemd/resolved.conf.d/99-wraplink.conf
+sudo cp -a --remove-destination /etc/resolv.conf.wraplink.bak /etc/resolv.conf
+sudo systemctl restart systemd-resolved
+getent hosts github.com
+```
+
+These are explicit host administration steps; the deployment script does not modify system DNS automatically.
+
 ## 1. DNS and firewall
 
 Create an A record for your DNS hostname (for example, dns-api.wraplink.ir) pointing to the DNS node's public IPv4 address. Add AAAA only if IPv6 is reachable. Set Cloudflare proxy status to **DNS only** (grey cloud): ordinary Cloudflare HTTP proxying does not forward DoT on TCP 853. Allow inbound TCP 853 and retain UDP/TCP 53 as required. For multiple nodes, install a valid certificate for the client-facing hostname on every node.
