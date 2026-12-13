@@ -49,21 +49,19 @@ DNS_TLS_CERT_DIR=/etc/wraplink/dns-tls
 Copy the certificate and key into the dedicated directory. Copy actual files rather than mounting Certbot's live symlinks, whose targets may not exist inside the container.
 
 ```sh
-sudo install -d -m 750 /etc/wraplink/dns-tls
+sudo install -d -o root -g 10001 -m 750 /etc/wraplink/dns-tls
 sudo install -m 644 /etc/letsencrypt/live/dns-api.wraplink.ir/fullchain.pem /etc/wraplink/dns-tls/fullchain.pem
-sudo install -m 600 /etc/letsencrypt/live/dns-api.wraplink.ir/privkey.pem /etc/wraplink/dns-tls/privkey.pem
+sudo install -o root -g 10001 -m 640 /etc/letsencrypt/live/dns-api.wraplink.ir/privkey.pem /etc/wraplink/dns-tls/privkey.pem
 ```
 
-Ensure the container runtime user can read the key and traverse the directory. For a non-root container, use appropriate ownership or a dedicated group with mode 640; never make the key world-readable.
+The image runs as UID/GID 10001:10001. The directory and key permissions above grant that group access without making the key world-readable. Run deployment with sufficient host permissions to read the files (for example, sudo).
 
 ```sh
-docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.dot.yml config --quiet
-docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.dot.yml up -d --build
-docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.dot.yml ps
+sudo bash scripts/deploy.sh
 docker logs --tail 100 dns-control
 ```
 
-The overlay sets DNS_TLS_LISTEN=:853, DNS_TLS_CERT_FILE=/run/dns-tls/fullchain.pem and DNS_TLS_KEY_FILE=/run/dns-tls/privkey.pem automatically. The certificate directory is mounted read-only. Keep the overlay in subsequent Compose deployment commands.
+The overlay sets DNS_TLS_LISTEN=:853, DNS_TLS_CERT_FILE=/run/dns-tls/fullchain.pem and DNS_TLS_KEY_FILE=/run/dns-tls/privkey.pem automatically. The certificate directory is mounted read-only. Use the same deploy script for subsequent upgrades. It automatically includes the overlay when DNS_TLS_CERT_DIR is set, validates certificate files, and refuses to silently remove an existing TLS listener. For plain DNS on a new node, leave DNS_TLS_CERT_DIR empty.
 
 ## 4. Verify from an external network
 
@@ -87,7 +85,7 @@ Create /etc/letsencrypt/renewal-hooks/deploy/50-wraplink-dns-control (adjust the
 set -eu
 [ "$RENEWED_LINEAGE" = /etc/letsencrypt/live/dns-api.wraplink.ir ] || exit 0
 install -m 644 "$RENEWED_LINEAGE/fullchain.pem" /etc/wraplink/dns-tls/fullchain.pem
-install -m 600 "$RENEWED_LINEAGE/privkey.pem" /etc/wraplink/dns-tls/privkey.pem
+install -o root -g 10001 -m 640 "$RENEWED_LINEAGE/privkey.pem" /etc/wraplink/dns-tls/privkey.pem
 cd /opt/wraplink/dns-control
 docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.dot.yml restart dns-control
 ```
