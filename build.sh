@@ -16,10 +16,12 @@ usage() {
   cat <<'HELP'
 Usage: ./build.sh [--skip-tests] [--help]
 Environment: APP_NAME, MAIN_PACKAGE, GOOS, GOARCH, CGO_ENABLED, OUTPUT_DIR
+Build-only proxy overrides: BUILD_HTTP_PROXY, BUILD_HTTPS_PROXY
 Examples:
   ./build.sh
   ./build.sh --skip-tests
   GOARCH=arm64 ./build.sh
+  BUILD_HTTP_PROXY=http://127.0.0.1:8080 BUILD_HTTPS_PROXY=http://127.0.0.1:8080 ./build.sh
 HELP
 }
 
@@ -30,6 +32,15 @@ for arg in "$@"; do
     *) echo "Unknown argument: $arg" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+# Apply proxy overrides only within this build process (including tests and Go downloads).
+# Preserve existing proxy settings when an override is unset or empty.
+if [[ -n "${BUILD_HTTP_PROXY:-}" ]]; then
+  export HTTP_PROXY="$BUILD_HTTP_PROXY" http_proxy="$BUILD_HTTP_PROXY"
+fi
+if [[ -n "${BUILD_HTTPS_PROXY:-}" ]]; then
+  export HTTPS_PROXY="$BUILD_HTTPS_PROXY" https_proxy="$BUILD_HTTPS_PROXY"
+fi
 
 command -v go >/dev/null || { echo "Go is not installed" >&2; exit 1; }
 [[ -f go.mod ]] || { echo "Missing go.mod at $ROOT" >&2; exit 1; }
