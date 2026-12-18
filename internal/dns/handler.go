@@ -6,6 +6,7 @@ import (
 	"github.com/wraplink/dns-control/internal/protection"
 	"log"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -400,7 +401,12 @@ func (h *Handler) handleNormal(
 func (h *Handler) denyBlockedAlias(w mdns.ResponseWriter, req, resp *mdns.Msg, mode string) bool {
 	for _, rr := range resp.Answer {
 		var target string
+		var address net.IP
 		switch a := rr.(type) {
+		case *mdns.A:
+			address = a.A
+		case *mdns.AAAA:
+			address = a.AAAA
 		case *mdns.CNAME:
 			target = a.Target
 		case *mdns.HTTPS:
@@ -414,13 +420,24 @@ func (h *Handler) denyBlockedAlias(w mdns.ResponseWriter, req, resp *mdns.Msg, m
 		default:
 			continue
 		}
+		if address != nil {
+			ip, _ := netip.AddrFromSlice(address)
+			if hit := protection.Current().SocialIP(mode, ip); hit.Deny {
+				protection.Record(hit)
+				setResolutionMode(w, string(domain.ModeBlock))
+				refuse(w, req)
+				return true
+			}
+			continue
+		}
 		if target == "" || target == "." {
 			continue
 		}
 		result := protection.Current().Check(mode, target)
 		if result.Deny || result.Target != "" || h.domains.IsBlockedForMode(target, mode) {
 			if result.Deny || result.Target != "" {
-				protection.Record(protection.Result{Deny: true})
+				result.Deny = true
+				protection.Record(result)
 			}
 			setResolutionMode(w, string(domain.ModeBlock))
 			denied := new(mdns.Msg)
