@@ -108,6 +108,37 @@ func TestPerClientModeChangesActualDNSAnswer(t *testing.T) {
 	resolver := NewResolver([]string{packetConn.LocalAddr().String()})
 	resolver.SetGamingEdges([]string{edge.URL}, "test-token")
 	handler := NewHandler(resolver, rules, leases, access, 30, agents)
+	policies := append(rules.List(),
+		domain.Rule{Domain: "*.fixed.example", Mode: domain.ModeSpecificIP, SpecificIP: "192.0.2.77"},
+		domain.Rule{Domain: "x.fixed.example", Mode: domain.ModeSpecificIP, SpecificIP: "192.0.2.78"},
+		domain.Rule{Domain: "deny.example", Mode: domain.ModeBlock},
+		domain.Rule{Domain: "x.deny.example", Mode: domain.ModeNormal},
+		domain.Rule{Domain: "route.example", Mode: domain.ModeRoute, Route: &domain.RoutePolicy{Protocol: "tcp_udp"}},
+		domain.Rule{Domain: "pending.example", Mode: domain.ModeHijack})
+	for _, strategy := range []string{"", "selective", "hijack_all"} {
+		if err := rules.Publish(policies, nil, strategy); err != nil {
+			t.Fatal(err)
+		}
+		unmatched := "192.0.2.10"
+		if strategy == "hijack_all" {
+			unmatched = "198.51.100.30"
+		}
+		for _, tc := range []struct {
+			name, ip string
+			code     int
+		}{
+			{"unmanaged.example.", unmatched, 0}, {"normal.example.", "192.0.2.10", 0}, {"playstation.com.", "198.51.100.30", 0},
+			{"x.fixed.example.", "192.0.2.78", 0}, {"y.fixed.example.", "192.0.2.77", 0}, {"x.deny.example.", "", mdns.RcodeRefused},
+			{"route.example.", "", mdns.RcodeServerFailure}, {"pending.example.", "", mdns.RcodeServerFailure},
+		} {
+			w := &memoryDNSWriter{clientIP: net.ParseIP("203.0.113.10")}
+			handler.ServeDNS(w, new(mdns.Msg).SetQuestion(tc.name, mdns.TypeA))
+			r := w.response
+			if r == nil || r.Rcode != tc.code || (tc.ip == "" && len(r.Answer) != 0) || (tc.ip != "" && (len(r.Answer) != 1 || r.Answer[0].(*mdns.A).A.String() != tc.ip)) {
+				t.Fatalf("%s %s: %v", strategy, tc.name, r)
+			}
+		}
+	}
 	for _, tc := range []struct {
 		client, want string
 	}{
@@ -197,7 +228,7 @@ func TestGamingMultiEdgeAnswers(t *testing.T) {
 	agents := agentregistry.NewStore()
 	now := time.Now()
 	agents.ReplaceSnapshot([]agentregistry.Agent{
-		{ID: "a", Status: agentregistry.StatusOnline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, GamingDynamicEnabled: true, AdvertisedIPs: []string{"198.51.100.1", "2001:db8::1", "198.51.100.99"}}},
+		{ID: "a", Status: agentregistry.StatusOnline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1, Route: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, GamingDynamicEnabled: true, AdvertisedIPs: []string{"198.51.100.1", "2001:db8::1", "198.51.100.99"}}},
 		{ID: "b", Status: agentregistry.StatusOnline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, GamingDynamicEnabled: true, AdvertisedIPs: []string{"198.51.100.2", "2001:db8::2", "198.51.100.1"}}},
 		{ID: "c", Status: agentregistry.StatusOffline, LastSeenAt: now, Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, GamingDynamicEnabled: true, AdvertisedIPs: []string{"198.51.100.3"}}},
 		{ID: "d", Status: agentregistry.StatusOnline, LastSeenAt: now.Add(-time.Hour), Capacity: agentregistry.Capacity{SNI: 1}, Diagnostics: agentregistry.Diagnostics{SNIEnabled: true, GamingDynamicEnabled: true, AdvertisedIPs: []string{"198.51.100.4"}}},
@@ -209,6 +240,23 @@ func TestGamingMultiEdgeAnswers(t *testing.T) {
 		Assignment: &domain.RouteAssignment{AgentID: "a", PublicIP: "198.51.100.99", Generation: 1},
 	}})
 	handler := NewHandler(resolver, rules, leases, access, 30, agents)
+	pending := leases.Poll("a", 0, 1)
+	if len(pending) != 1 || !leases.ActivateWithGeneration(pending[0].ID, "a", "198.51.100.99", "", "route", 1) {
+		t.Fatal(pending)
+	}
+	for _, strategy := range []string{"selective", "hijack_all"} {
+		if err := rules.Publish(rules.List(), nil, strategy); err != nil {
+			t.Fatal(err)
+		}
+		for _, qtype := range []uint16{mdns.TypeA, mdns.TypeAAAA, mdns.TypeHTTPS, mdns.TypeSVCB} {
+			w := &memoryDNSWriter{clientIP: net.ParseIP("203.0.113.10")}
+			handler.ServeDNS(w, new(mdns.Msg).SetQuestion("route.example.", qtype))
+			r := w.response
+			if r == nil || r.Rcode != 0 || (qtype != mdns.TypeA && len(r.Answer) != 0) || (qtype == mdns.TypeA && (len(r.Answer) != 1 || r.Answer[0].(*mdns.A).A.String() != "198.51.100.99")) {
+				t.Fatalf("%s route: %v", strategy, r)
+			}
+		}
+	}
 	for _, tc := range []struct {
 		qtype         uint16
 		first, second string
@@ -220,7 +268,7 @@ func TestGamingMultiEdgeAnswers(t *testing.T) {
 	} {
 		w := &memoryDNSWriter{clientIP: net.ParseIP("203.0.113.10")}
 		q := new(mdns.Msg)
-		q.SetQuestion("route.example.", tc.qtype)
+		q.SetQuestion("unmanaged.example.", tc.qtype)
 		handler.ServeDNS(w, q)
 		if w.response == nil || w.response.Rcode != mdns.RcodeSuccess || len(w.response.Answer) != 2 {
 			t.Fatalf("unexpected response: %v", w.response)
@@ -362,6 +410,9 @@ func TestPolicyAvailabilityFailsClosedAndRecovers(t *testing.T) {
 		check(ip, "blocked.example.", mdns.RcodeServerFailure)
 	}
 	check("203.0.113.12", "allowed.example.", mdns.RcodeRefused)
+	if err := rules.Publish(rules.List(), nil, "hijack_all"); err != nil {
+		t.Fatal(err)
+	}
 	available = true
 	for _, ip := range []string{"203.0.113.10", "203.0.113.11"} {
 		check(ip, "blocked.example.", mdns.RcodeRefused)
@@ -372,6 +423,13 @@ func TestPolicyAvailabilityFailsClosedAndRecovers(t *testing.T) {
 	resp := check("203.0.113.10", "allowed.example.", mdns.RcodeSuccess)
 	if len(resp.Answer) != 1 {
 		t.Fatalf("gaming resolution did not recover: %v", resp.Answer)
+	}
+	if resp.Answer[0].(*mdns.A).A.String() != "192.0.2.10" {
+		t.Fatal("specific IP overridden")
+	}
+	resp = check("203.0.113.10", "unmatched.example.", mdns.RcodeSuccess)
+	if len(resp.Answer) != 1 {
+		t.Fatal(resp)
 	}
 	answer, ok := resp.Answer[0].(*mdns.A)
 	if !ok || answer.A.String() != "198.51.100.30" {

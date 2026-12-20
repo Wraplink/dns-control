@@ -7,6 +7,7 @@ import (
 )
 
 type Store struct {
+	hijackAll     bool
 	mu            sync.RWMutex
 	rules         map[string]Rule
 	managedBlocks map[string]Rule
@@ -45,6 +46,14 @@ func (s *Store) Replace(rules []Rule) error {
 
 // ReplaceSnapshot keeps managed blocks separate from allocation policies.
 func (s *Store) ReplaceSnapshot(rules, blocks []Rule) error {
+	return s.Publish(rules, blocks, "")
+}
+
+// Publish swaps strategy and rules together. Legacy snapshots are selective.
+func (s *Store) Publish(rules, blocks []Rule, strategy string) error {
+	if strategy != "" && strategy != "selective" && strategy != "hijack_all" {
+		return fmt.Errorf("unknown Gaming strategy %q", strategy)
+	}
 	managed, err := NewStore(blocks)
 	if err != nil {
 		return err
@@ -59,6 +68,7 @@ func (s *Store) ReplaceSnapshot(rules, blocks []Rule) error {
 		return err
 	}
 	s.mu.Lock()
+	s.hijackAll = strategy == "hijack_all"
 	s.rules = next.rules
 	s.managedBlocks = managed.rules
 	s.mu.Unlock()
@@ -83,6 +93,40 @@ func (s *Store) MatchForMode(domain, mode string) (Rule, bool) {
 	domain = normalizeDomain(domain)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.matchLocked(domain, mode)
+}
+
+func (s *Store) Lookup(name, mode string) (Rule, bool, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	r, ok := s.matchLocked(normalizeDomain(name), mode)
+	return r, ok, !ok && mode == "gaming" && s.hijackAll
+}
+
+// EdgePolicy returns one consistent heartbeat snapshot. Only names and modes
+// are needed to distinguish managed targets from dynamic destinations.
+func (s *Store) EdgePolicy() (blocked []string, gaming map[string]string, hijackAll bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	blocked = make([]string, 0)
+	gaming = make(map[string]string)
+	for _, r := range s.rules {
+		if r.Mode == ModeBlock {
+			blocked = append(blocked, r.Domain)
+		}
+		if r.AppliesTo("gaming") {
+			gaming[r.Domain] = string(r.Mode)
+		}
+	}
+	for _, r := range s.managedBlocks {
+		if r.AppliesTo("gaming") {
+			gaming[r.Domain] = "block"
+		}
+	}
+	return blocked, gaming, s.hijackAll
+}
+
+func (s *Store) matchLocked(domain, mode string) (Rule, bool) {
 	applies := func(r Rule) bool { return r.AppliesTo(mode) }
 	// Exact match first.
 	if rule, ok := s.rules[domain]; ok && applies(rule) {

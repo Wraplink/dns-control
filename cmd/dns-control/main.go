@@ -336,7 +336,7 @@ func refreshDomainPolicies(client *backendregistry.Client, domains *domain.Store
 		status.Record(0, 0, err)
 		return
 	}
-	if err := domains.ReplaceSnapshot(snapshot.Domains, snapshot.ManagedBlocks); err != nil {
+	if err := domains.Publish(snapshot.Domains, snapshot.ManagedBlocks, snapshot.GamingStrategy); err != nil {
 		log.Printf("backend domain policy validation failed: %v", err)
 		status.Record(0, 0, err)
 		return

@@ -35,6 +35,8 @@ type HeartbeatRequest struct {
 }
 
 type HeartbeatResponse struct {
+	GamingPolicies      map[string]string   `json:"gaming_policies"`
+	GamingHijackAll     bool                `json:"gaming_hijack_all"`
 	BlockedDomains      []string            `json:"blocked_domains"`
 	OK                  bool                `json:"ok"`
 	Registered          bool                `json:"registered"`

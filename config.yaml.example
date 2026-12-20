@@ -16,6 +16,7 @@ dns:
   # Optional: delegate management origin lookups to an Edge Agent with an
   # authenticated /api/v1/dns/resolve endpoint. Not for client queries.
   # Use HTTPS for remote agents; leave both values empty to disable delegation.
+  # Admin policy snapshots control Gaming strategy. Origin URLs only select resolvers.
   origin_agent_url: "${DNS_ORIGIN_AGENT_URL}"
   origin_agent_token: "${DNS_ORIGIN_AGENT_TOKEN}"
 
