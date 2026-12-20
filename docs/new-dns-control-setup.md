@@ -158,7 +158,7 @@ DNS_GAMING_EDGE_URLS=https://edge1.example.com:9092,https://edge2.example.com:90
 DNS_ORIGIN_AGENT_TOKEN=<shared-origin-dns-token>
 ```
 
-Each origin must expose the authenticated POST /api/v1/dns/resolve endpoint over HTTPS and use the same origin DNS token (at least 32 characters). Only configure trusted, administrator-controlled origins. The pool overrides the YAML gaming_edge_urls list when the environment variable is nonempty. Gaming queries do not fall back to local recursive DNS when the pool fails. The DNS response address pool is separately selected from healthy SNI agents; this setting does not enable UDP forwarding.
+Each origin must expose the authenticated POST /api/v1/dns/resolve endpoint over HTTPS and use the same origin DNS token (at least 32 characters). Only configure trusted, administrator-controlled origins. The pool overrides the YAML gaming_edge_urls list when the environment variable is nonempty. Gaming edge lookups do not fall back to local recursive DNS when the pool fails. The DNS response address pool is separately selected from healthy SNI agents; this setting does not enable UDP forwarding.
 
 ### Native Edge Agent HTTPS deployment
 
@@ -173,4 +173,6 @@ DNS_ORIGIN_AGENT_URL=https://edge1.example.com:9092,https://edge2.example.com:90
 DNS_GAMING_EDGE_URLS=https://edge1.example.com:9092,https://edge2.example.com:9092
 ```
 
-Both pools use round-robin selection, failover on transport errors, SERVFAIL and REFUSED, a five-second total resolution budget and a ten-second endpoint cooldown. NXDOMAIN is returned without retry. Each configured pool has independent health state; Gaming uses the general pool if its own list is empty. A configured pool does not fall back to local DNS. Developer keeps existing managed-domain policies and returns unmodified origin answers for ordinary queries; Gaming rewrites eligible addresses to registered SNI edges. Global blocking and explicit Full Route policies remain unchanged. Multiple endpoints require HTTPS and a shared origin token of at least 32 characters. Legacy single private HTTP origins remain supported.
+Both pools use round-robin selection, failover on transport errors, SERVFAIL and REFUSED, a five-second total resolution budget and a ten-second endpoint cooldown. NXDOMAIN is returned without retry. Each configured pool has independent health state; Gaming uses the general pool if its own list is empty. A configured pool does not fall back to local DNS. Developer keeps existing managed-domain policies and returns unmodified origin answers for ordinary queries; Gaming uses dynamic SNI for unmatched names only under Hijack All. Global blocking and explicit Full Route policies remain unchanged. Multiple endpoints require HTTPS and a shared origin token of at least 32 characters. Legacy single private HTTP origins remain supported.
+
+See [Gaming strategy](gaming-strategy.md) before changing the resolver pool or rolling out mixed versions.

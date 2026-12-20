@@ -303,13 +303,10 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 	entitlementRevision, grants := h.entitlementDelta(req.EntitlementRevision)
 	entitlementEnforced := h.entitlements != nil
 	var blockedDomains []string
+	var gamingPolicies map[string]string
+	var hijackAll bool
 	if h.domains != nil && h.syncStatus.PoliciesAvailable() {
-		blockedDomains = make([]string, 0)
-		for _, rule := range h.domains.List() {
-			if rule.Mode == domain.ModeBlock {
-				blockedDomains = append(blockedDomains, rule.Domain)
-			}
-		}
+		blockedDomains, gamingPolicies, hijackAll = h.domains.EdgePolicy()
 	}
 
 	_, registered := h.agents.Touch(req.AgentID)
@@ -335,6 +332,8 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 		BlockedDomains:      blockedDomains,
 		OK:                  true,
 		Registered:          true,
+		GamingPolicies:      gamingPolicies,
+		GamingHijackAll:     hijackAll,
 		Revision:            h.allocations.Revision(),
 		ReleaseLeaseIDs:     releases,
 		EntitlementEnforced: entitlementEnforced,

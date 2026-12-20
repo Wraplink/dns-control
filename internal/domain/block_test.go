@@ -87,3 +87,30 @@ func TestManagedBlocksKeepRoutingAndApplyScopes(t *testing.T) {
 		t.Fatal("global managed block missing")
 	}
 }
+
+func TestGamingSnapshotScopeAndCompatibility(t *testing.T) {
+	s, _ := NewStore(nil)
+	rules := []Rule{{Domain: "managed.example", Mode: ModeHijack}, {Domain: "dev.example", Mode: ModeNormal, ConnectionModes: []string{"developer"}}}
+	blocks := []Rule{{Domain: "blocked.example", Mode: ModeBlock, ConnectionModes: []string{"gaming"}}}
+	if err := s.Publish(rules, blocks, "hijack_all"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Publish(nil, nil, "typo"); err == nil {
+		t.Fatal("accepted unknown strategy")
+	}
+	_, names, all := s.EdgePolicy()
+	if !all || len(names) != 2 || names["managed.example"] != "hijack" || names["blocked.example"] != "block" {
+		t.Fatal(names, all)
+	}
+	for _, mode := range []string{"developer", "proxy", "gaming"} {
+		if _, _, dynamic := s.Lookup("other.example", mode); dynamic != (mode == "gaming") {
+			t.Fatal(mode)
+		}
+	}
+	if err := s.ReplaceSnapshot(rules, blocks); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, dynamic := s.Lookup("other.example", "gaming"); dynamic {
+		t.Fatal("legacy snapshot enabled dynamic forwarding")
+	}
+}

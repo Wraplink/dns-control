@@ -102,7 +102,11 @@ func (h *Handler) ServeDNS(
 	if enforceAccess {
 		mode = clientAccess.ConnectionMode
 	}
-	rule, matched := h.domains.MatchForMode(domainName, mode)
+	if mode == "gaming" && (len(req.Question) != 1 || question.Qclass != mdns.ClassINET) {
+		h.serverFailure(w, req)
+		return
+	}
+	rule, matched, dynamic := h.domains.Lookup(domainName, mode)
 
 	// Applicable blocks precede mode-specific routing.
 	if h.domains.IsBlockedForMode(domainName, mode) {
@@ -157,12 +161,7 @@ func (h *Handler) ServeDNS(
 	if enforceAccess && mode != "proxy" && h.ObserveActivity != nil {
 		h.ObserveActivity(clientAccess.EntitlementID, time.Now().UTC())
 	}
-	if enforceAccess && clientAccess.ConnectionMode == "gaming" {
-		if matched && rule.Mode == domain.ModeNormal && rule.AppliesTo(clientAccess.ConnectionMode) {
-			setResolutionMode(w, "normal")
-			h.handleNormal(w, req, mode)
-			return
-		}
+	if enforceAccess && dynamic {
 		setResolutionMode(w, "gaming")
 		h.handleGaming(w, req)
 		return
@@ -175,6 +174,10 @@ func (h *Handler) ServeDNS(
 	}
 
 	setResolutionMode(w, string(rule.Mode))
+	if mode == "gaming" && (question.Qtype == mdns.TypeHTTPS || question.Qtype == mdns.TypeSVCB || question.Qtype == mdns.TypeANY) {
+		h.writeAddressResponse(w, req, nil)
+		return
+	}
 	switch rule.Mode {
 	case domain.ModeBlock:
 		resp := new(mdns.Msg)
@@ -410,11 +413,11 @@ func (h *Handler) denyBlockedAlias(w mdns.ResponseWriter, req, resp *mdns.Msg, m
 		case *mdns.CNAME:
 			target = a.Target
 		case *mdns.HTTPS:
-			if protection.Current().Active(mode) {
+			if mode == "gaming" || protection.Current().Active(mode) {
 				target = a.Target
 			}
 		case *mdns.SVCB:
-			if protection.Current().Active(mode) {
+			if mode == "gaming" || protection.Current().Active(mode) {
 				target = a.Target
 			}
 		default:
