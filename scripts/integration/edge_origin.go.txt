@@ -1,0 +1,28 @@
+package dns
+
+import (
+	"net"
+	"net/http/httptest"
+	"testing"
+
+	mdns "github.com/miekg/dns"
+	"github.com/wraplink/dns-control/internal/origindns"
+)
+
+func wireOrigin(t *testing.T, token string, answer func(*mdns.Msg) *mdns.Msg) *httptest.Server {
+	listener, err := net.Listen("tcp", "127.77.0.138:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &mdns.Server{Listener: listener, Handler: mdns.HandlerFunc(func(w mdns.ResponseWriter, q *mdns.Msg) {
+		if err := w.WriteMsg(answer(q)); err != nil {
+			t.Error(err)
+		}
+	})}
+	ready := make(chan struct{})
+	server.NotifyStartedFunc = func() { close(ready) }
+	go server.ActivateAndServe()
+	<-ready
+	t.Cleanup(func() { _ = server.Shutdown() })
+	return httptest.NewTLSServer(origindns.Handler{Token: token, Upstreams: []string{listener.Addr().String()}})
+}

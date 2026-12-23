@@ -82,6 +82,7 @@ func (h *Handler) ServeDNS(
 		var allowed bool
 		clientAccess, allowed = h.entitlements.Get(responseWriterIP(w))
 		if !allowed {
+			note(w, "reason", "no fresh eligible entitlement for source IP")
 			setResolutionMode(w, "refused")
 			resp := new(mdns.Msg)
 			resp.SetRcode(req, mdns.RcodeRefused)
@@ -91,6 +92,7 @@ func (h *Handler) ServeDNS(
 	}
 
 	if h.policiesAvailable != nil && !h.policiesAvailable() {
+		note(w, "reason", "policy sync unavailable")
 		setResolutionMode(w, "policy_unavailable")
 		h.serverFailure(w, req)
 		return
@@ -108,6 +110,14 @@ func (h *Handler) ServeDNS(
 	}
 	rule, matched, dynamic := h.domains.Lookup(domainName, mode)
 
+	if p, ok := w.(*probeWriter); ok {
+		p.fields["connection_mode"] = mode
+		if matched {
+			p.fields["policy"] = rule.Mode
+			p.fields["domain"] = rule.Domain
+			p.fields["scope"] = rule.ConnectionModes
+		}
+	}
 	// Applicable blocks precede mode-specific routing.
 	if h.domains.IsBlockedForMode(domainName, mode) {
 		setResolutionMode(w, string(domain.ModeBlock))
@@ -219,7 +229,7 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 			h.serverFailure(w, req)
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(probeContext(w), 5*time.Second)
 		defer cancel()
 		resp, err := h.resolver.ResolveGaming(ctx, req)
 		if err != nil {
@@ -248,7 +258,7 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 		h.serverFailure(w, req)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(probeContext(w), 5*time.Second)
 	defer cancel()
 	origin, err := h.resolver.ResolveGaming(ctx, req)
 	if err != nil {
@@ -358,27 +368,6 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 	h.writeForwardedResponse(w, req, resp, mode)
 }
 
-// gamingClient identifies authorized gaming requests requiring edge resolution.
-func (h *Handler) gamingClient(w mdns.ResponseWriter) bool {
-	if h.entitlements == nil || (h.allowLoopbackQueries && isLoopbackDNSClient(w)) {
-		return false
-	}
-	item, ok := h.entitlements.Get(responseWriterIP(w))
-	return ok && item.ConnectionMode == "gaming"
-}
-
-func (h *Handler) resolveClient(w mdns.ResponseWriter, req *mdns.Msg) (*mdns.Msg, error) {
-	if h.resolver == nil {
-		return nil, fmt.Errorf("DNS resolver unavailable")
-	}
-	if h.gamingClient(w) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return h.resolver.ResolveGaming(ctx, req)
-	}
-	return h.resolver.Resolve(req)
-}
-
 func (h *Handler) handleNormal(
 	w mdns.ResponseWriter,
 	req *mdns.Msg,
@@ -389,7 +378,7 @@ func (h *Handler) handleNormal(
 	if h.resolver == nil {
 		err = fmt.Errorf("DNS resolver unavailable")
 	} else {
-		resp, err = h.resolver.Resolve(req)
+		resp, err = h.resolver.ResolveContext(probeContext(w), req)
 	}
 	if err != nil {
 		log.Printf("dns: upstream resolution failed: %v", err)
@@ -477,44 +466,48 @@ func (h *Handler) handleHijack(
 	mode string,
 ) {
 	qtype := req.Question[0].Qtype
-	if h.resolver != nil && (h.gamingClient(w) || h.resolver.originAgentURL != "" || qtype == mdns.TypeAAAA) {
-		if qtype == mdns.TypeAAAA && !h.gamingClient(w) && h.resolver.originAgentURL == "" && h.allocations == nil {
+	if len(req.Question) != 1 || req.Question[0].Qclass != mdns.ClassINET {
+		h.serverFailure(w, req)
+		return
+	}
+	switch qtype {
+	case mdns.TypeHTTPS, mdns.TypeSVCB, mdns.TypeANY:
+		h.writeAddressResponse(w, req, nil)
+		return
+	}
+	// Legacy installations can synthesize A without a delegated resolver.
+	if mode == "gaming" || (h.resolver != nil && h.resolver.originAgentURL != "") || qtype != mdns.TypeA {
+		if qtype == mdns.TypeAAAA && mode != "gaming" && (h.resolver == nil || (h.resolver.originAgentURL == "" && h.allocations == nil)) {
 			h.writeAddressResponse(w, req, nil)
 			return
 		}
-		resp, err := h.resolveClient(w, req)
-		if err != nil {
-			log.Printf("dns: agent resolution failed for %q: %v", domainName, err)
+		if h.resolver == nil {
+			h.serverFailure(w, req)
+			return
+		}
+		var resp *mdns.Msg
+		var err error
+		if mode == "gaming" {
+			resp, err = h.resolver.ResolveGaming(probeContext(w), req)
+		} else {
+			resp, err = h.resolver.ResolveContext(probeContext(w), req)
+		}
+		if err != nil || resp == nil || resp.Truncated || resp.Opcode != req.Opcode || !resp.Response || resp.Id != req.Id || len(resp.Question) != 1 || resp.Question[0] != req.Question[0] {
+			note(w, "reason", "origin unavailable or invalid reply")
 			h.serverFailure(w, req)
 			return
 		}
 		if h.denyBlockedAlias(w, req, resp, mode) {
 			return
 		}
-		if (qtype == mdns.TypeA || qtype == mdns.TypeAAAA) && resp.Rcode == mdns.RcodeSuccess {
-			if !h.rewriteHijackAnswer(w, req, resp, domainName) {
-				return
-			}
+		if !h.rewriteHijackAnswer(w, req, resp, domainName) {
+			return
 		}
 		h.writeForwardedResponse(w, req, resp, mode)
 		return
 	}
 
-	if req.Question[0].Qtype != mdns.TypeA {
-		// SNI routes only via the synthesized IPv4 address. HTTPS records
-		// can advertise alternate targets or address hints that bypass it.
-		if qtype == mdns.TypeAAAA || qtype == mdns.TypeHTTPS || qtype == mdns.TypeSVCB || qtype == mdns.TypeANY {
-			resp := new(mdns.Msg)
-			resp.SetReply(req)
-			_ = w.WriteMsg(resp)
-			return
-		}
-		setResolutionMode(w, "normal")
-		h.handleNormal(w, req, mode)
-		return
-	}
-
-	ip := h.hijackIP(domainName, qtype)
+	ip := h.hijackIP(w, domainName, qtype)
 	if ip == nil {
 		h.serverFailure(w, req)
 		return
@@ -522,7 +515,7 @@ func (h *Handler) handleHijack(
 	h.writeAddressResponse(w, req, ip)
 }
 
-func (h *Handler) hijackIP(domainName string, qtype uint16) net.IP {
+func (h *Handler) hijackIP(w mdns.ResponseWriter, domainName string, qtype uint16) net.IP {
 	if h.allocations == nil {
 		return nil
 	}
@@ -538,80 +531,92 @@ func (h *Handler) hijackIP(domainName string, qtype uint16) net.IP {
 			ip != nil && (ip.To4() != nil) == (qtype == mdns.TypeA)
 	})
 	if !ok {
-		log.Printf("dns: no healthy SNI allocation for %q", domainName)
+		note(w, "reason", "no active healthy SNI lease for requested family")
 		return nil
 	}
+	note(w, "agent", selected.AgentID)
+	note(w, "lease", selected.ID)
 	return addressFor(*selected)
 }
 
 func (h *Handler) rewriteHijackAnswer(w mdns.ResponseWriter, req, resp *mdns.Msg, domainName string) bool {
-	// Retain the CNAME chain and replace the terminal address RRset.
-	aliases := make(map[string]string)
-	for _, rr := range resp.Answer {
-		if alias, ok := rr.(*mdns.CNAME); ok {
-			aliases[mdns.CanonicalName(alias.Hdr.Name)] = mdns.CanonicalName(alias.Target)
-		}
+	// Rebuild from the question. Never copy arbitrary upstream RRsets,
+	// address glue, service hints or proofs for data we have changed.
+	q := req.Question[0]
+	records := resp.Answer
+	resp.Answer = nil
+	resp.Extra = nil
+	resp.AuthenticatedData = false
+	resp.Ns = slices.DeleteFunc(resp.Ns, func(rr mdns.RR) bool { return rr.Header().Rrtype != mdns.TypeSOA })
+	if resp.Rcode != mdns.RcodeSuccess {
+		return true
 	}
-	owner := mdns.CanonicalName(req.Question[0].Name)
-	for range len(aliases) {
-		target, ok := aliases[owner]
-		if !ok {
-			break
-		}
-		owner = target
-	}
-
-	qtype := req.Question[0].Qtype
-	rewritten := false
-	answer := resp.Answer[:0]
-	for _, rr := range resp.Answer {
-		header := rr.Header()
-		if header.Rrtype != qtype || mdns.CanonicalName(header.Name) != owner {
-			answer = append(answer, rr)
-			continue
-		}
-		if rewritten {
-			continue
-		}
-		rewritten = true
-		ip := h.hijackIP(domainName, qtype)
-		if ip == nil {
-			if qtype == mdns.TypeA {
-				h.serverFailure(w, req)
-				return false
+	if q.Qtype != mdns.TypeA && q.Qtype != mdns.TypeAAAA {
+		for _, rr := range records {
+			hdr := rr.Header()
+			if hdr.Class == q.Qclass && hdr.Rrtype == q.Qtype && mdns.CanonicalName(hdr.Name) == mdns.CanonicalName(q.Name) && q.Qtype != mdns.TypeRRSIG {
+				resp.Answer = append(resp.Answer, rr)
 			}
-			continue
 		}
-		hdr := *header
-		hdr.Ttl = min(hdr.Ttl, h.ttl)
-		if qtype == mdns.TypeAAAA {
-			answer = append(answer, &mdns.AAAA{Hdr: hdr, AAAA: ip.To16()})
-		} else {
-			answer = append(answer, &mdns.A{Hdr: hdr, A: ip.To4()})
+		return true
+	}
+	aliases := make(map[string]*mdns.CNAME)
+	addresses := make(map[string]*mdns.RR_Header)
+	fail := func() bool { h.serverFailure(w, req); return false }
+	for _, rr := range records {
+		hdr := rr.Header()
+		if hdr.Class != q.Qclass {
+			return fail()
+		}
+		name := mdns.CanonicalName(hdr.Name)
+		switch v := rr.(type) {
+		case *mdns.CNAME:
+			if prev := aliases[name]; prev != nil && mdns.CanonicalName(prev.Target) != mdns.CanonicalName(v.Target) {
+				return fail()
+			}
+			aliases[name] = v
+		case *mdns.A, *mdns.AAAA:
+			if hdr.Rrtype == q.Qtype {
+				addresses[name] = hdr
+			}
 		}
 	}
-	// A successful upstream NODATA response can still be served by a
-	// dual-stack SNI edge. Preserve the CNAME chain and synthesize only
-	// the terminal AAAA record when a healthy IPv6 allocation exists.
-	if !rewritten && qtype == mdns.TypeAAAA && resp.Rcode == mdns.RcodeSuccess {
-		if ip := h.hijackIP(domainName, qtype); ip != nil {
-			answer = append(answer, &mdns.AAAA{
-				Hdr:  mdns.RR_Header{Name: owner, Rrtype: mdns.TypeAAAA, Class: mdns.ClassINET, Ttl: h.ttl},
-				AAAA: ip.To16(),
-			})
-			// The upstream negative proof no longer applies.
-			resp.Ns = nil
-			rewritten = true
+	owner := mdns.CanonicalName(q.Name)
+	var chain []mdns.RR
+	for aliases[owner] != nil {
+		if addresses[owner] != nil || len(chain) >= len(aliases) {
+			return fail()
+		}
+		alias := aliases[owner]
+		chain = append(chain, alias)
+		owner = mdns.CanonicalName(alias.Target)
+	}
+	terminal := addresses[owner]
+	if terminal == nil {
+		// Keep authoritative NODATA. A bare alias can otherwise trigger an
+		// unmanaged follow-up lookup. Preserve legacy dual-stack synthesis.
+		if len(resp.Ns) > 0 || (len(chain) == 0 && q.Qtype == mdns.TypeA) {
+			return true
 		}
 	}
-	if rewritten {
-		resp.AuthenticatedData = false
-		answer = slices.DeleteFunc(answer, func(rr mdns.RR) bool {
-			sig, ok := rr.(*mdns.RRSIG)
-			return ok && sig.TypeCovered == qtype && mdns.CanonicalName(sig.Hdr.Name) == owner
-		})
+	ip := h.hijackIP(w, domainName, q.Qtype)
+	if ip == nil {
+		if q.Qtype == mdns.TypeA {
+			return fail()
+		}
+		return true
 	}
-	resp.Answer = answer
+	ttl := h.ttl
+	if terminal != nil {
+		ttl = min(ttl, terminal.Ttl)
+	}
+	hdr := mdns.RR_Header{Name: owner, Rrtype: q.Qtype, Class: q.Qclass, Ttl: ttl}
+	resp.Ns = nil
+	if q.Qtype == mdns.TypeAAAA {
+		resp.Answer = append(chain, &mdns.AAAA{Hdr: hdr, AAAA: ip.To16()})
+	} else {
+		resp.Answer = append(chain, &mdns.A{Hdr: hdr, A: ip.To4()})
+	}
 	return true
 }
 

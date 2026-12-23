@@ -185,6 +185,18 @@ func (r *Resolver) resolvePool(ctx context.Context, req *mdns.Msg, pool *edgePoo
 		if err == nil && resp.Rcode != mdns.RcodeServerFailure && resp.Rcode != mdns.RcodeRefused {
 			pool.mu.Lock()
 			delete(pool.retryAfter, endpoint)
+			if p, ok := ctx.Value(probeKey{}).(*probeWriter); ok {
+				for index, configured := range pool.endpoints {
+					if endpoint == configured {
+						p.fields["resolver_index"] = index
+						break
+					}
+				}
+				p.fields["resolver_pool"] = "origin"
+				if pool == &r.gamingPool {
+					p.fields["resolver_pool"] = "gaming"
+				}
+			}
 			pool.mu.Unlock()
 			return resp, nil
 		}
@@ -268,7 +280,7 @@ func (r *Resolver) ResolveContext(ctx context.Context, req *mdns.Msg) (*mdns.Msg
 
 	var lastErr error
 
-	for _, upstream := range r.upstreams {
+	for index, upstream := range r.upstreams {
 		resp, _, err := r.client.ExchangeContext(ctx, req, upstream)
 		if err == nil && resp.Truncated {
 			tcp := *r.client
@@ -277,6 +289,10 @@ func (r *Resolver) ResolveContext(ctx context.Context, req *mdns.Msg) (*mdns.Msg
 		}
 
 		if err == nil {
+			if p, ok := ctx.Value(probeKey{}).(*probeWriter); ok {
+				p.fields["resolver_pool"] = "upstream"
+				p.fields["resolver_index"] = index
+			}
 			return resp, nil
 		}
 
