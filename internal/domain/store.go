@@ -254,3 +254,12 @@ func moreSpecific(a, b string) bool {
 	}
 	return a < b
 }
+
+func (s *Store) GamingStrategy() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.hijackAll {
+		return "hijack_all"
+	}
+	return "selective"
+}

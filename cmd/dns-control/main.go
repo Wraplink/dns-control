@@ -205,7 +205,7 @@ func main() {
 		cfg.Agent.Token,
 		cfg.API.OriginIPv4Token,
 		syncStatus,
-		routeReporter,
+		routeReporter, dnsAllocationStore, dnsAgentStore, dnsHandler,
 		resolver,
 	)
 	apiServer := api.NewServer(cfg.API.Listen, apiHandler)

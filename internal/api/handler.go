@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	mdns "github.com/miekg/dns"
+
 	"github.com/wraplink/dns-control/internal/agentregistry"
 	"github.com/wraplink/dns-control/internal/allocation"
 	"github.com/wraplink/dns-control/internal/backendregistry"
@@ -21,6 +23,9 @@ import (
 )
 
 type Handler struct {
+	servingLeases     *allocation.Store
+	servingAgents     *agentregistry.Store
+	probe             *dns.Handler
 	sharedAllocations bool
 	domains           *domain.Store
 	allocations       *allocation.Store
@@ -51,8 +56,11 @@ func NewHandlerWithSyncStatus(domains *domain.Store, allocations *allocation.Sto
 	return newHandler(domains, allocations, agents, entitlements, token, status, resolvers...).authHandler()
 }
 
-func NewHandlerWithRouteReporter(ctx context.Context, domains *domain.Store, allocations *allocation.Store, agents *agentregistry.Store, entitlements *entitlement.Store, token, originIPv4Token string, status *DomainSyncStatus, reporter *backendregistry.Client, resolvers ...*dns.Resolver) http.Handler {
+func NewHandlerWithRouteReporter(ctx context.Context, domains *domain.Store, allocations *allocation.Store, agents *agentregistry.Store, entitlements *entitlement.Store, token, originIPv4Token string, status *DomainSyncStatus, reporter *backendregistry.Client, servingLeases *allocation.Store, servingAgents *agentregistry.Store, probe *dns.Handler, resolvers ...*dns.Resolver) http.Handler {
 	handler := newHandler(domains, allocations, agents, entitlements, token, status, resolvers...)
+	handler.servingLeases = servingLeases
+	handler.servingAgents = servingAgents
+	handler.probe = probe
 	handler.originIPv4Token = originIPv4Token
 	handler.sharedAllocations = os.Getenv("WRAPLINK_SHARED_ALLOCATIONS_ENABLED") == "true"
 	handler.SetRouteReporter(reporter)
@@ -62,13 +70,15 @@ func NewHandlerWithRouteReporter(ctx context.Context, domains *domain.Store, all
 
 func newHandler(domains *domain.Store, allocations *allocation.Store, agents *agentregistry.Store, entitlements *entitlement.Store, token string, status *DomainSyncStatus, resolvers ...*dns.Resolver) *Handler {
 	h := &Handler{
-		domains:      domains,
-		allocations:  allocations,
-		agents:       agents,
-		entitlements: entitlements,
-		token:        token,
-		syncStatus:   status,
-		reported:     make(map[string]backendregistry.RouteActivation),
+		domains:       domains,
+		allocations:   allocations,
+		servingLeases: allocations,
+		servingAgents: agents,
+		agents:        agents,
+		entitlements:  entitlements,
+		token:         token,
+		syncStatus:    status,
+		reported:      make(map[string]backendregistry.RouteActivation),
 	}
 
 	if len(resolvers) > 0 {
@@ -87,6 +97,7 @@ func newHandler(domains *domain.Store, allocations *allocation.Store, agents *ag
 	mux.HandleFunc("/api/v1/access/allowed-ips", h.allowedIPs)
 	mux.HandleFunc("/api/v1/domains", h.domainsList)
 	mux.HandleFunc("/api/v1/domains/sync-status", h.domainSyncStatus)
+	mux.HandleFunc("/api/v1/dns/probe", h.dnsProbe)
 	mux.HandleFunc("/api/v1/leases", h.handleListLeases)
 
 	h.router = mux
@@ -417,7 +428,11 @@ func (h *Handler) agentsList(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	writeJSON(w, http.StatusOK, AgentsResponse{Agents: h.agents.List()})
+	if h.token == "" && h.servingAgents != h.agents {
+		http.Error(w, "diagnostics require an API token", 503)
+		return
+	}
+	writeJSON(w, http.StatusOK, AgentsResponse{Agents: h.servingAgents.List()})
 }
 
 func (h *Handler) handleListLeases(w http.ResponseWriter, r *http.Request) {
@@ -425,9 +440,13 @@ func (h *Handler) handleListLeases(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if h.token == "" && h.servingLeases != h.allocations {
+		http.Error(w, "diagnostics require an API token", 503)
+		return
+	}
 	writeJSON(w, http.StatusOK, LeasesResponse{
-		Revision: h.allocations.Revision(),
-		Leases:   h.allocations.List(),
+		Revision: h.servingLeases.Revision(),
+		Leases:   h.servingLeases.List(),
 	})
 }
 
@@ -480,4 +499,33 @@ func (h *Handler) allowedIPs(w http.ResponseWriter, r *http.Request) {
 		"count":       len(grants),
 		"allowed_ips": grants,
 	})
+}
+
+func (h *Handler) dnsProbe(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", 405)
+		return
+	}
+	if h.token == "" || h.probe == nil || h.entitlements == nil || h.syncStatus == nil {
+		http.Error(w, "probe unavailable", 503)
+		return
+	}
+	var input struct{ IP, Name, Type string }
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&input) != nil {
+		http.Error(w, "invalid input", 400)
+		return
+	}
+	ip := net.ParseIP(input.IP)
+	typ := mdns.StringToType[strings.ToUpper(input.Type)]
+	if _, ok := mdns.IsDomainName(input.Name); !ok || ip == nil || ip.IsLoopback() || (typ != mdns.TypeA && typ != mdns.TypeAAAA && typ != mdns.TypeHTTPS && typ != mdns.TypeSVCB) {
+		http.Error(w, "invalid client, domain or type", 400)
+		return
+	}
+	result := h.probe.Probe(ip, input.Name, typ)
+	status := h.syncStatus.Snapshot()
+	result["policy_revision"] = status["backend_revision"]
+	result["last_success"] = status["last_success"]
+	result["policy_available"] = h.syncStatus.PoliciesAvailable()
+	writeJSON(w, 200, result)
 }

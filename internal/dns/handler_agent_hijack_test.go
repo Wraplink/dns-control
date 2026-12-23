@@ -67,18 +67,66 @@ func TestHijackUsesAgentReply(t *testing.T) {
 	agents := agentregistry.NewStore()
 	agents.Upsert("edge", "test", agentregistry.Capacity{SNI: 1})
 	handler := NewHandler(resolver, rules, allocations, nil, 30, agents)
-	for _, record := range []mdns.RR{makeRecord("origin.example. 30 IN A 198.51.100.10"), makeRecord("origin.example. 30 IN AAAA 2001:db8::10"), https} {
+	for _, record := range []mdns.RR{makeRecord("origin.example. 30 IN A 198.51.100.10"), makeRecord("origin.example. 30 IN AAAA 2001:db8::10"), https, makeRecord("origin.example. 60 IN SVCB 1 .")} {
 		qtype := record.Header().Rrtype
 		query := new(mdns.Msg).SetQuestion("gaming.example.", qtype)
 		writer := &memoryDNSWriter{clientIP: net.IPv4(127, 0, 0, 1)}
 		handler.ServeDNS(writer, query)
 		reply := writer.response
+		if qtype == mdns.TypeHTTPS || qtype == mdns.TypeSVCB {
+			if reply == nil || reply.Rcode != 0 || len(reply.Answer)+len(reply.Extra) != 0 {
+				t.Fatal(reply)
+			}
+			continue
+		}
 		if reply == nil || reply.Rcode != mdns.RcodeSuccess || !reply.RecursionAvailable ||
-			reply.AuthenticatedData != (qtype == mdns.TypeHTTPS) || len(reply.Answer) != 2 ||
+			reply.AuthenticatedData || len(reply.Answer) != 2 ||
 			reply.Answer[0].String() != alias.String() || reply.Answer[1].String() != record.String() ||
-			len(reply.Ns) != 1 || reply.Ns[0].String() != authority.String() ||
-			len(reply.Extra) != 1 || reply.Extra[0].String() != glue.String() {
+			len(reply.Ns) != 0 ||
+			len(reply.Extra) != 0 {
 			t.Errorf("type %d returned unexpected reply: %v", qtype, reply)
 		}
+	}
+}
+
+func TestManagedMalformedAndNegative(t *testing.T) {
+	q := new(mdns.Msg).SetQuestion("test.example.", mdns.TypeA)
+	h := NewHandler(nil, nil, allocation.NewStore(), nil, 30)
+	a, _ := mdns.NewRR("test.example. 60 IN A 192.0.2.10")
+	alias, _ := mdns.NewRR("test.example. 60 IN CNAME other.example.")
+	loop, _ := mdns.NewRR("other.example. 60 IN CNAME test.example.")
+	soa, _ := mdns.NewRR("example. 60 IN SOA ns.example. admin.example. 1 2 3 4 5")
+	for _, tc := range []struct {
+		name       string
+		answer, ns []mdns.RR
+		rcode      int
+		fail       bool
+	}{
+		{"cycle", []mdns.RR{alias, loop}, nil, 0, true},
+		{"conflict", []mdns.RR{alias, a}, nil, 0, true},
+		{"incomplete without lease", []mdns.RR{alias}, nil, 0, true},
+		{"missing lease", []mdns.RR{a}, nil, 0, true},
+		{"nodata", []mdns.RR{alias}, []mdns.RR{soa}, 0, false},
+		{"nxdomain", []mdns.RR{a}, []mdns.RR{soa}, mdns.RcodeNameError, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := new(mdns.Msg).SetRcode(q, tc.rcode)
+			resp.Answer = tc.answer
+			resp.Ns = tc.ns
+			resp.Extra = []mdns.RR{a}
+			w := &memoryDNSWriter{}
+			if h.rewriteHijackAnswer(w, q, resp, "test.example") == tc.fail {
+				t.Fatal(resp)
+			}
+			if tc.fail {
+				if w.response == nil || w.response.Rcode != mdns.RcodeServerFailure {
+					t.Fatal(w.response)
+				}
+				return
+			}
+			if len(resp.Answer)+len(resp.Extra) != 0 || len(resp.Ns) != 1 || resp.Rcode != tc.rcode {
+				t.Fatal(resp)
+			}
+		})
 	}
 }
