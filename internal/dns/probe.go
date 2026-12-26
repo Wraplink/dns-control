@@ -59,6 +59,7 @@ func note(w mdns.ResponseWriter, key string, value any) {
 func (h *Handler) Probe(ip net.IP, name string, qtype uint16) map[string]any {
 	p := &probeWriter{ip: ip, fields: map[string]any{"strategy": h.domains.GamingStrategy(), "allocation_revision": h.allocations.Revision(), "resolution_mode": "undecided"}}
 	probe := NewHandler(h.resolver, h.domains, h.allocations, h.entitlements, h.ttl, h.agents)
+	probe.SelectEdge = h.SelectEdge
 	probe.agentMaxAge = h.agentMaxAge
 	probe.policiesAvailable = h.policiesAvailable
 	probe.ServeDNS(p, new(mdns.Msg).SetQuestion(mdns.Fqdn(name), qtype))

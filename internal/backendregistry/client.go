@@ -68,3 +68,22 @@ func (c *Client) Register(ctx context.Context, request RegisterRequest) error {
 	}
 	return fmt.Errorf("register dns-control: backend returned %s: %s", response.Status, message)
 }
+
+func (c *Client) SelectEdge(ctx context.Context, payload []byte) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v1/internal/network/edge-selection", bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("X-Network-Control-Key", c.controlKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var result struct{ Agent string }
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&result) != nil || result.Agent == "" {
+		return "", fmt.Errorf("edge selection unavailable (%d)", resp.StatusCode)
+	}
+	return result.Agent, nil
+}

@@ -10,10 +10,11 @@ import (
 )
 
 type DomainSnapshot struct {
-	GamingStrategy string        `json:"gaming_dns_strategy"`
-	Revision       uint64        `json:"revision"`
-	Domains        []domain.Rule `json:"domains"`
-	ManagedBlocks  []domain.Rule `json:"managed_blocks"`
+	Edge           domain.EdgePolicySettings `json:"edge_settings"`
+	GamingStrategy string                    `json:"gaming_dns_strategy"`
+	Revision       uint64                    `json:"revision"`
+	Domains        []domain.Rule             `json:"domains"`
+	ManagedBlocks  []domain.Rule             `json:"managed_blocks"`
 }
 
 func (c *Client) FetchDomains(ctx context.Context) (DomainSnapshot, error) {

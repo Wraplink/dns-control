@@ -21,6 +21,8 @@ import (
 )
 
 type Handler struct {
+	SelectEdge           edgeSelector
+	bindings             bindingCache
 	ObserveActivity      func(string, time.Time)
 	resolver             *Resolver
 	agents               *agentregistry.Store
@@ -108,7 +110,8 @@ func (h *Handler) ServeDNS(
 		h.serverFailure(w, req)
 		return
 	}
-	rule, matched, dynamic := h.domains.Lookup(domainName, mode)
+	rule, matched, dynamic, settings := h.domains.LookupEdge(domainName, mode)
+	choice := edgeRequest{clientAccess, settings, domainName}
 
 	if p, ok := w.(*probeWriter); ok {
 		p.fields["connection_mode"] = mode
@@ -173,7 +176,7 @@ func (h *Handler) ServeDNS(
 	}
 	if enforceAccess && dynamic {
 		setResolutionMode(w, "gaming")
-		h.handleGaming(w, req)
+		h.handleGaming(w, req, choice)
 		return
 	}
 
@@ -194,7 +197,7 @@ func (h *Handler) ServeDNS(
 		resp.SetRcode(req, mdns.RcodeRefused)
 		_ = w.WriteMsg(resp)
 	case domain.ModeHijack:
-		h.handleHijack(w, req, rule.Domain, mode)
+		h.handleHijack(w, req, rule.Domain, mode, choice)
 	case domain.ModeRoute:
 		h.handleRoute(w, req, rule.Domain)
 	case domain.ModeSpecificIP:
@@ -212,7 +215,7 @@ func (h *Handler) ServeDNS(
 
 // handleGaming synthesizes shared SNI edge addresses for address queries.
 // Explicit normal and block rules are handled separately by ServeDNS.
-func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
+func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg, choice edgeRequest) {
 	const mode = "gaming"
 	q := req.Question[0]
 	if len(req.Question) != 1 || q.Qclass != mdns.ClassINET {
@@ -258,7 +261,7 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 		h.serverFailure(w, req)
 		return
 	}
-	ctx, cancel := context.WithTimeout(probeContext(w), 5*time.Second)
+	ctx, cancel := context.WithTimeout(h.originContext(w, choice, ""), 5*time.Second)
 	defer cancel()
 	origin, err := h.resolver.ResolveGaming(ctx, req)
 	if err != nil {
@@ -324,6 +327,15 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg) {
 			h.writeAddressResponse(w, req, nil)
 			return
 		}
+	}
+	if choice.settings.Enabled {
+		ip, ok := h.edgeAddress(w, choice, "", q.Qtype)
+		if !ok {
+			h.serverFailure(w, req)
+			return
+		}
+		h.writeAddressResponseTTL(w, req, ip, min(h.ttl, uint32(10)))
+		return
 	}
 	var ips []net.IP
 	seen := make(map[string]bool)
@@ -463,7 +475,7 @@ func (h *Handler) handleHijack(
 	w mdns.ResponseWriter,
 	req *mdns.Msg,
 	domainName string,
-	mode string,
+	mode string, choice edgeRequest,
 ) {
 	qtype := req.Question[0].Qtype
 	if len(req.Question) != 1 || req.Question[0].Qclass != mdns.ClassINET {
@@ -488,9 +500,9 @@ func (h *Handler) handleHijack(
 		var resp *mdns.Msg
 		var err error
 		if mode == "gaming" {
-			resp, err = h.resolver.ResolveGaming(probeContext(w), req)
+			resp, err = h.resolver.ResolveGaming(h.originContext(w, choice, domainName), req)
 		} else {
-			resp, err = h.resolver.ResolveContext(probeContext(w), req)
+			resp, err = h.resolver.ResolveContext(h.originContext(w, choice, domainName), req)
 		}
 		if err != nil || resp == nil || resp.Truncated || resp.Opcode != req.Opcode || !resp.Response || resp.Id != req.Id || len(resp.Question) != 1 || resp.Question[0] != req.Question[0] {
 			note(w, "reason", "origin unavailable or invalid reply")
@@ -500,14 +512,14 @@ func (h *Handler) handleHijack(
 		if h.denyBlockedAlias(w, req, resp, mode) {
 			return
 		}
-		if !h.rewriteHijackAnswer(w, req, resp, domainName) {
+		if !h.rewriteHijackAnswer(w, req, resp, domainName, choice) {
 			return
 		}
 		h.writeForwardedResponse(w, req, resp, mode)
 		return
 	}
 
-	ip := h.hijackIP(w, domainName, qtype)
+	ip, _ := h.managedAddress(w, domainName, qtype, choice)
 	if ip == nil {
 		h.serverFailure(w, req)
 		return
@@ -539,7 +551,7 @@ func (h *Handler) hijackIP(w mdns.ResponseWriter, domainName string, qtype uint1
 	return addressFor(*selected)
 }
 
-func (h *Handler) rewriteHijackAnswer(w mdns.ResponseWriter, req, resp *mdns.Msg, domainName string) bool {
+func (h *Handler) rewriteHijackAnswer(w mdns.ResponseWriter, req, resp *mdns.Msg, domainName string, choices ...edgeRequest) bool {
 	// Rebuild from the question. Never copy arbitrary upstream RRsets,
 	// address glue, service hints or proofs for data we have changed.
 	q := req.Question[0]
@@ -599,7 +611,10 @@ func (h *Handler) rewriteHijackAnswer(w mdns.ResponseWriter, req, resp *mdns.Msg
 			return true
 		}
 	}
-	ip := h.hijackIP(w, domainName, q.Qtype)
+	ip, available := h.managedAddress(w, domainName, q.Qtype, choices...)
+	if !available {
+		return fail()
+	}
 	if ip == nil {
 		if q.Qtype == mdns.TypeA {
 			return fail()
