@@ -27,3 +27,15 @@ bash scripts/test-edge-origin.sh ../edge-agent
 ```
 
 See the Platform Gaming DNS rollout guide for deployment, capture and rollback. No schema, secret, TLS or environment change is required.
+
+## Optional session affinity
+
+Use only with Backend migration 148, shared allocations, authoritative agent snapshots, registered controllers and fresh entitlements. Default off preserves the per-domain NextCandidate cursor and Gaming address rotation. Update every controller before enabling in Admin → Config → Edge selection strategy.
+
+ServeDNS reads the normalized grant and LookupEdge returns policy and settings under the same lock. Blocking, content protection, normal DNS, Specific IP and assigned Full Route keep their own paths. For explicit SNI, edge.go intersects active leases with SNI health and advertised addresses. Unmatched Gaming Hijack All also requires dynamic support. Both paths require IPv4 and select a logical ID before family filtering. Unusable IPv6 yields NOERROR with no answer or alias. Missing eligible IPv4, unresolved binding or lost backend on a miss yields SERVFAIL. Managed HTTPS, SVCB and ANY stay empty. An explicit pinned route never participates in this rotation.
+
+The in-process cache holds up to 8,192 logical IDs for two seconds. Its key includes entitlement, normalized IP, mode, policy revision and the domain scope where applicable. A and AAAA deliberately share the ID. No personalized packet or address is cached. Every hit reconstructs the family from current eligible candidates. A miss has a two-second deadline and rechecks authorization and local readiness after selection. Restarting a controller drops this cache only. Convergence depends on snapshot intervals, the cache and client TTLs. No simultaneous cutover of already cached answers is possible.
+
+DNS_ORIGIN_AGENT_URL and DNS_GAMING_EDGE_URLS remain authenticated origin pools. On a warm binding, a healthy configured HTTPS endpoint with a literal matching IPv4 gets first preference. Cold lookups and hostname-only endpoints retain pool selection. No endpoint is constructed from reported addresses. TLS validation, endpoint cooldown and fallback remain in force. Origin lookup region is not guaranteed to match TCP egress. Full Route uses the existing assigned destination. Verify the forwarding edge independently.
+
+The authenticated probe reads the same selection logic without allocating a session. A prediction before first use can differ from actual placement. Compare both controllers' policy revisions, entitlement freshness, agent timestamps, active lease expiry and SNI advertisements before diagnosing family divergence.

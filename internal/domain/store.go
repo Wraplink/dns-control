@@ -6,7 +6,14 @@ import (
 	"sync"
 )
 
+type EdgePolicySettings struct {
+	Strategy string `json:"strategy"`
+	Enabled  bool   `json:"enabled"`
+	Timeout  int    `json:"timeout"`
+	Revision uint64 `json:"-"`
+}
 type Store struct {
+	edge          EdgePolicySettings
 	hijackAll     bool
 	mu            sync.RWMutex
 	rules         map[string]Rule
@@ -50,7 +57,7 @@ func (s *Store) ReplaceSnapshot(rules, blocks []Rule) error {
 }
 
 // Publish swaps strategy and rules together. Legacy snapshots are selective.
-func (s *Store) Publish(rules, blocks []Rule, strategy string) error {
+func (s *Store) Publish(rules, blocks []Rule, strategy string, edge ...EdgePolicySettings) error {
 	if strategy != "" && strategy != "selective" && strategy != "hijack_all" {
 		return fmt.Errorf("unknown Gaming strategy %q", strategy)
 	}
@@ -68,6 +75,10 @@ func (s *Store) Publish(rules, blocks []Rule, strategy string) error {
 		return err
 	}
 	s.mu.Lock()
+	s.edge = EdgePolicySettings{}
+	if len(edge) > 0 {
+		s.edge = edge[0]
+	}
 	s.hijackAll = strategy == "hijack_all"
 	s.rules = next.rules
 	s.managedBlocks = managed.rules
@@ -97,10 +108,14 @@ func (s *Store) MatchForMode(domain, mode string) (Rule, bool) {
 }
 
 func (s *Store) Lookup(name, mode string) (Rule, bool, bool) {
+	r, ok, d, _ := s.LookupEdge(name, mode)
+	return r, ok, d
+}
+func (s *Store) LookupEdge(name, mode string) (Rule, bool, bool, EdgePolicySettings) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	r, ok := s.matchLocked(normalizeDomain(name), mode)
-	return r, ok, !ok && mode == "gaming" && s.hijackAll
+	return r, ok, !ok && mode == "gaming" && s.hijackAll, s.edge
 }
 
 // EdgePolicy returns one consistent heartbeat snapshot. Only names and modes

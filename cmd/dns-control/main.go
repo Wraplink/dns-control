@@ -157,6 +157,7 @@ func main() {
 	dnsHandler.SetAgentMaxAge(cfg.Agent.OfflineAfter)
 	dnsHandler.SetAllowLoopbackQueries(cfg.DNS.AllowLoopbackQueries)
 	if cfg.Backend.Enabled() && cfg.Node.Enabled() {
+		dnsHandler.SelectEdge = backendregistry.NewClient(cfg.Backend.URL, cfg.Backend.ControlKey).SelectEdge
 		activity := new(queryreport.Activity)
 		dnsHandler.ObserveActivity = activity.Observe
 		go activity.Run(context.Background(), cfg.Backend.URL, cfg.Backend.ControlKey, cfg.Node.ID)
@@ -336,7 +337,8 @@ func refreshDomainPolicies(client *backendregistry.Client, domains *domain.Store
 		status.Record(0, 0, err)
 		return
 	}
-	if err := domains.Publish(snapshot.Domains, snapshot.ManagedBlocks, snapshot.GamingStrategy); err != nil {
+	snapshot.Edge.Revision = snapshot.Revision
+	if err := domains.Publish(snapshot.Domains, snapshot.ManagedBlocks, snapshot.GamingStrategy, snapshot.Edge); err != nil {
 		log.Printf("backend domain policy validation failed: %v", err)
 		status.Record(0, 0, err)
 		return

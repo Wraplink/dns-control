@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -169,6 +171,15 @@ func (r *Resolver) resolvePool(ctx context.Context, req *mdns.Msg, pool *edgePoo
 		endpoints = healthy
 	}
 	start := int((pool.next.Add(1) - 1) % uint64(len(endpoints)))
+	if preferred, ok := ctx.Value(preferredOrigin{}).(net.IP); ok {
+		for i, endpoint := range endpoints {
+			u, err := url.Parse(endpoint)
+			if err == nil && u.Scheme == "https" && preferred.Equal(net.ParseIP(u.Hostname())) {
+				start = i
+				break
+			}
+		}
+	}
 	var lastErr error
 	for i := range endpoints {
 		endpoint := endpoints[(start+i)%len(endpoints)]
