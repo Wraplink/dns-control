@@ -30,7 +30,7 @@ See the Platform Gaming DNS rollout guide for deployment, capture and rollback. 
 
 ## Optional session affinity
 
-Use only with Backend migration 148, shared allocations, authoritative agent snapshots, registered controllers and fresh entitlements. Default off preserves the per-domain NextCandidate cursor and Gaming address rotation. Update every controller before enabling in Admin → Config → Edge selection strategy.
+Use only with Backend migration 149, shared allocations, authoritative agent snapshots, registered controllers and fresh entitlements. Default off preserves the per-domain NextCandidate cursor and Gaming address rotation. Update every controller before enabling in Admin → Config → Edge selection strategy.
 
 ServeDNS reads the normalized grant and LookupEdge returns policy and settings under the same lock. Blocking, content protection, normal DNS, Specific IP and assigned Full Route keep their own paths. For explicit SNI, edge.go intersects active leases with SNI health and advertised addresses. Unmatched Gaming Hijack All also requires dynamic support. Both paths require IPv4 and select a logical ID before family filtering. Unusable IPv6 yields NOERROR with no answer or alias. Missing eligible IPv4, unresolved binding or lost backend on a miss yields SERVFAIL. Managed HTTPS, SVCB and ANY stay empty. An explicit pinned route never participates in this rotation.
 
