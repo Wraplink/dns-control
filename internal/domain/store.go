@@ -7,6 +7,11 @@ import (
 )
 
 type EdgePolicySettings struct {
+	CNAME       bool `json:"cname_enabled,omitempty"`
+	Depth       int  `json:"cname_depth,omitempty"`
+	Lifetime    int  `json:"cname_ttl,omitempty"`
+	Diagnostics bool `json:"cname_diagnostics,omitempty"`
+
 	Strategy string `json:"strategy"`
 	Enabled  bool   `json:"enabled"`
 	Timeout  int    `json:"timeout"`
