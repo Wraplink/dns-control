@@ -314,3 +314,68 @@ func TestDynamicAliasCacheAndFailover(t *testing.T) {
 	h.SelectEdge = func(context.Context, []byte) (string, error) { return "", context.DeadlineExceeded }
 	expect(mdns.TypeA, "11.1.1.2")
 }
+
+func TestDynamicTXTDoesNotCacheAlias(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		h, c := cnameFixture(t, enabled)
+		h.resolver = NewResolver(nil)
+		h.resolver.SetOriginAgent("https://origin.invalid", "fixture")
+		h.resolver.httpClient = &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
+			wire, _ := io.ReadAll(r.Body)
+			var q mdns.Msg
+			if err := q.Unpack(wire); err != nil {
+				return nil, err
+			}
+			m := cnameReply(&q, first, `mid.invalid. 60 IN TXT "upstream"`)
+			m.Extra = []mdns.RR{m.Answer[0]}
+			wire, err := m.Pack()
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(wire))}, err
+		})}
+		w := new(capturingDNSWriter)
+		h.handleGaming(w, new(mdns.Msg).SetQuestion("test.invalid.", mdns.TypeTXT), c)
+		m := w.response
+		if m.Rcode != 0 || m.AuthenticatedData || (enabled && (len(m.Answer)+len(m.Extra) != 0 || m.Authoritative)) || (!enabled && len(m.Answer) != 2) {
+			t.Fatal(enabled, m)
+		}
+	}
+}
+
+func TestAliasInvalidatedDuringResolution(t *testing.T) {
+	for _, change := range []string{"disconnect", "policy", "stale"} {
+		t.Run(change, func(t *testing.T) {
+			h, c := cnameFixture(t, true, domain.Rule{Domain: "test.invalid", Mode: domain.ModeHijack})
+			mockChain(h, new(atomic.Int64), 0)
+			h.entitlements = entitlement.NewStore(time.Minute)
+			c.grant.ExpiresAt = time.Now().Add(time.Hour)
+			c.grant.UnlimitedBandwidth = true
+			h.entitlements.Replace(entitlement.Snapshot{Entitlements: []entitlement.Item{c.grant}})
+			query := func() *mdns.Msg {
+				w := &memoryDNSWriter{clientIP: net.ParseIP(c.grant.ClientIP)}
+				h.ServeDNS(w, new(mdns.Msg).SetQuestion("test.invalid.", mdns.TypeA))
+				return w.response
+			}
+			if m := query(); len(m.Answer) != 1 {
+				t.Fatal(m)
+			}
+			upstream := h.resolver.httpClient.Transport
+			h.resolver.httpClient.Transport = fixtureTransport(func(r *http.Request) (*http.Response, error) {
+				switch change {
+				case "disconnect":
+					h.entitlements.Replace(entitlement.Snapshot{})
+				case "policy":
+					next := c.settings
+					next.Revision++
+					if err := h.domains.Publish([]domain.Rule{{Domain: "test.invalid", Mode: domain.ModeBlock}}, nil, "selective", next); err != nil {
+						t.Fatal(err)
+					}
+				case "stale":
+					h.policiesAvailable = func() bool { return false }
+				}
+				return upstream.RoundTrip(r)
+			})
+			if m := query(); m.Rcode != mdns.RcodeServerFailure || len(m.Answer) != 0 {
+				t.Fatal(m)
+			}
+		})
+	}
+}

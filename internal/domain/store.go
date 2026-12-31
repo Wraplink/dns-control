@@ -283,3 +283,10 @@ func (s *Store) GamingStrategy() string {
 	}
 	return "selective"
 }
+
+// EdgeSnapshotCurrent also checks the revision published with the rules.
+func (s *Store) EdgeSnapshotCurrent(expected EdgePolicySettings) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.edge == expected
+}

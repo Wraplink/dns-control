@@ -120,3 +120,23 @@ func (c edgeRequest) finish(start time.Time) {
 	cnameEvents.Add("queries", 1)
 	cnameEvents.Add("duration_us", time.Since(start).Microseconds())
 }
+
+// Origin resolution can outlive a grant or a policy snapshot. Check again
+// before emitting the response, including when no backend selection was needed.
+func (h *Handler) currentAliasContext(w mdns.ResponseWriter, c edgeRequest) bool {
+	if !c.aware() {
+		return true
+	}
+	if (h.policiesAvailable != nil && !h.policiesAvailable()) || !h.domains.EdgeSnapshotCurrent(c.settings) {
+		c.event(w, "policy_changed", 0)
+		return false
+	}
+	if h.entitlements != nil {
+		grant, ok := h.entitlements.Get(responseWriterIP(w))
+		if !ok || grant.EntitlementID != c.grant.EntitlementID || grant.ConnectionMode != c.grant.ConnectionMode {
+			c.event(w, "grant_changed", 0)
+			return false
+		}
+	}
+	return true
+}

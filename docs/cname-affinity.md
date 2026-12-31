@@ -55,7 +55,10 @@ scope. Different pinned or disjoint candidate sets can preclude reuse.
 
 Alias and Dynamic mean synthesize A or AAAA only for the question name.
 No CNAME coexists with the address. Explicit managed CNAME queries receive
-empty NOERROR on success to avoid caching a contradictory alias. HTTPS,
+empty NOERROR on success to avoid caching a contradictory alias. In Gaming
+Hijack All, a non-address reply containing an alias (for example TXT via CNAME)
+also omits that chain and its terminal data. Test clients that need such
+metadata before activation. Direct non-alias TXT answers still work. HTTPS,
 SVCB and ANY retain existing hint suppression. Changed records do not carry
 AD, upstream signatures or address glue. This is local policy synthesis.
 Independent DNSSEC validators can reject changed signed data. A client-side
@@ -105,7 +108,10 @@ zero. Gaming also caps at ten seconds. The existing two-second, 8192-entry
 binding cache stores IDs by grant, IP, mode, scope and revision. A full cache
 resets on insertion. Leases and advertised families are checked locally.
 Backend network_edge_affinity owns selection and failover. Revisions isolate
-old decisions. Disconnect denies new queries once synchronized. Neither TTL
+old decisions. Before returning an edge answer, the controller rechecks the
+grant, policy freshness and revision even on binding hits. A change during
+resolution produces SERVFAIL so the client can retry under current policy.
+Disconnect denies new queries once synchronized. Neither TTL
 nor failover retracts cached addresses, migrates open connections or guarantees
 instant cross-replica convergence. Test reconnect after cache expiry.
 

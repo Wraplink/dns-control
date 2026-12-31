@@ -245,13 +245,25 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg, choice edge
 		if h.denyBlockedAlias(w, req, resp, mode) {
 			return
 		}
-		if choice.aware() && q.Qtype == mdns.TypeCNAME && resp.Rcode == mdns.RcodeSuccess {
-			h.writeAddressResponse(w, req, nil)
-			return
+		if choice.aware() {
+			if !h.currentAliasContext(w, choice) {
+				h.serverFailure(w, req)
+				return
+			}
+			// A non-address query can install a CNAME in a client cache too.
+			// Preserve the ordinary proof and hint filters below.
+			resp.Authoritative = false
+			if q.Qtype == mdns.TypeCNAME || slices.ContainsFunc(resp.Answer, func(rr mdns.RR) bool { return rr.Header().Rrtype == mdns.TypeCNAME }) {
+				resp.Answer = nil
+				resp.Extra = nil
+				resp.Ns = slices.DeleteFunc(resp.Ns, func(rr mdns.RR) bool { return rr.Header().Rrtype != mdns.TypeSOA })
+			}
 		}
 		// Remove address glue and service hints that could bypass edge routing.
 		filter := func(rr mdns.RR) bool {
 			switch rr.Header().Rrtype {
+			case mdns.TypeCNAME:
+				return choice.aware()
 			case mdns.TypeA, mdns.TypeAAAA, mdns.TypeHTTPS, mdns.TypeSVCB, mdns.TypeRRSIG, mdns.TypeNSEC, mdns.TypeNSEC3:
 				return true
 			}
@@ -345,7 +357,7 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg, choice edge
 	}
 	if choice.settings.Enabled {
 		ip, ok := h.edgeAddress(w, choice, "", q.Qtype)
-		if !ok {
+		if !ok || !h.currentAliasContext(w, choice) {
 			h.serverFailure(w, req)
 			return
 		}
@@ -531,6 +543,10 @@ func (h *Handler) handleHijack(
 			return
 		}
 		if !h.rewriteHijackAnswer(w, req, resp, domainName, choice) {
+			return
+		}
+		if !h.currentAliasContext(w, choice) {
+			h.serverFailure(w, req)
 			return
 		}
 		h.writeForwardedResponse(w, req, resp, mode)
