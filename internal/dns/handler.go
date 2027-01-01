@@ -21,8 +21,8 @@ import (
 )
 
 type Handler struct {
-	Guard *NodeGuard
- SelectEdge           edgeSelector
+	Guard                *NodeGuard
+	SelectEdge           edgeSelector
 	bindings             bindingCache
 	ObserveActivity      func(string, time.Time)
 	resolver             *Resolver
@@ -78,8 +78,10 @@ func (h *Handler) ServeDNS(
 		return
 	}
 
-	if h.Guard!=nil{w=guardWriter{w,h.Guard,req}}
- // Authorize the packet source and select its mode from the same snapshot.
+	if h.Guard != nil {
+		w = guardWriter{w, h.Guard, req}
+	}
+	// Authorize the packet source and select its mode from the same snapshot.
 	var clientAccess entitlement.Item
 	enforceAccess := h.entitlements != nil && !(h.allowLoopbackQueries && isLoopbackDNSClient(w))
 	if enforceAccess {
