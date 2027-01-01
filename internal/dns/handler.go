@@ -112,6 +112,9 @@ func (h *Handler) ServeDNS(
 	}
 	rule, matched, dynamic, settings := h.domains.LookupEdge(domainName, mode)
 	choice := edgeRequest{clientAccess, settings, domainName}
+	if choice.aware() && (dynamic || (matched && rule.Mode == domain.ModeHijack)) {
+		defer choice.finish(time.Now())
+	}
 
 	if p, ok := w.(*probeWriter); ok {
 		p.fields["connection_mode"] = mode
@@ -242,9 +245,25 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg, choice edge
 		if h.denyBlockedAlias(w, req, resp, mode) {
 			return
 		}
+		if choice.aware() {
+			if !h.currentAliasContext(w, choice) {
+				h.serverFailure(w, req)
+				return
+			}
+			// A non-address query can install a CNAME in a client cache too.
+			// Preserve the ordinary proof and hint filters below.
+			resp.Authoritative = false
+			if q.Qtype == mdns.TypeCNAME || slices.ContainsFunc(resp.Answer, func(rr mdns.RR) bool { return rr.Header().Rrtype == mdns.TypeCNAME }) {
+				resp.Answer = nil
+				resp.Extra = nil
+				resp.Ns = slices.DeleteFunc(resp.Ns, func(rr mdns.RR) bool { return rr.Header().Rrtype != mdns.TypeSOA })
+			}
+		}
 		// Remove address glue and service hints that could bypass edge routing.
 		filter := func(rr mdns.RR) bool {
 			switch rr.Header().Rrtype {
+			case mdns.TypeCNAME:
+				return choice.aware()
 			case mdns.TypeA, mdns.TypeAAAA, mdns.TypeHTTPS, mdns.TypeSVCB, mdns.TypeRRSIG, mdns.TypeNSEC, mdns.TypeNSEC3:
 				return true
 			}
@@ -269,6 +288,10 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg, choice edge
 		return
 	}
 	if h.denyBlockedAlias(w, req, origin, mode) {
+		return
+	}
+	answerTTL, valid := h.chainTTL(w, req, origin, choice, min(h.ttl, uint32(10)))
+	if !valid {
 		return
 	}
 	if origin.Rcode != mdns.RcodeSuccess {
@@ -323,6 +346,10 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg, choice edge
 		if h.denyBlockedAlias(w, req, other, mode) {
 			return
 		}
+		answerTTL, valid = h.chainTTL(w, alternate, other, choice, answerTTL)
+		if !valid {
+			return
+		}
 		if other.Rcode != mdns.RcodeSuccess || !hasAddress(other, alternate.Question[0]) {
 			h.writeAddressResponse(w, req, nil)
 			return
@@ -330,11 +357,11 @@ func (h *Handler) handleGaming(w mdns.ResponseWriter, req *mdns.Msg, choice edge
 	}
 	if choice.settings.Enabled {
 		ip, ok := h.edgeAddress(w, choice, "", q.Qtype)
-		if !ok {
+		if !ok || !h.currentAliasContext(w, choice) {
 			h.serverFailure(w, req)
 			return
 		}
-		h.writeAddressResponseTTL(w, req, ip, min(h.ttl, uint32(10)))
+		h.writeAddressResponseTTL(w, req, ip, answerTTL)
 		return
 	}
 	var ips []net.IP
@@ -488,8 +515,8 @@ func (h *Handler) handleHijack(
 		return
 	}
 	// Legacy installations can synthesize A without a delegated resolver.
-	if mode == "gaming" || (h.resolver != nil && h.resolver.originAgentURL != "") || qtype != mdns.TypeA {
-		if qtype == mdns.TypeAAAA && mode != "gaming" && (h.resolver == nil || (h.resolver.originAgentURL == "" && h.allocations == nil)) {
+	if choice.aware() || mode == "gaming" || (h.resolver != nil && h.resolver.originAgentURL != "") || qtype != mdns.TypeA {
+		if !choice.aware() && qtype == mdns.TypeAAAA && mode != "gaming" && (h.resolver == nil || (h.resolver.originAgentURL == "" && h.allocations == nil)) {
 			h.writeAddressResponse(w, req, nil)
 			return
 		}
@@ -505,6 +532,9 @@ func (h *Handler) handleHijack(
 			resp, err = h.resolver.ResolveContext(h.originContext(w, choice, domainName), req)
 		}
 		if err != nil || resp == nil || resp.Truncated || resp.Opcode != req.Opcode || !resp.Response || resp.Id != req.Id || len(resp.Question) != 1 || resp.Question[0] != req.Question[0] {
+			if choice.aware() {
+				choice.event(w, "origin_error", 0)
+			}
 			note(w, "reason", "origin unavailable or invalid reply")
 			h.serverFailure(w, req)
 			return
@@ -513,6 +543,10 @@ func (h *Handler) handleHijack(
 			return
 		}
 		if !h.rewriteHijackAnswer(w, req, resp, domainName, choice) {
+			return
+		}
+		if !h.currentAliasContext(w, choice) {
+			h.serverFailure(w, req)
 			return
 		}
 		h.writeForwardedResponse(w, req, resp, mode)
@@ -555,12 +589,28 @@ func (h *Handler) rewriteHijackAnswer(w mdns.ResponseWriter, req, resp *mdns.Msg
 	// Rebuild from the question. Never copy arbitrary upstream RRsets,
 	// address glue, service hints or proofs for data we have changed.
 	q := req.Question[0]
+	aware := len(choices) > 0 && choices[0].aware()
+	ttl := h.ttl
+	if aware {
+		if q.Qtype == mdns.TypeA || q.Qtype == mdns.TypeAAAA {
+			var ok bool
+			ttl, ok = h.chainTTL(w, req, resp, choices[0], ttl)
+			if !ok {
+				return false
+			}
+		}
+		resp.Authoritative = false
+	}
 	records := resp.Answer
 	resp.Answer = nil
 	resp.Extra = nil
 	resp.AuthenticatedData = false
 	resp.Ns = slices.DeleteFunc(resp.Ns, func(rr mdns.RR) bool { return rr.Header().Rrtype != mdns.TypeSOA })
 	if resp.Rcode != mdns.RcodeSuccess {
+		return true
+	}
+	if aware && q.Qtype == mdns.TypeCNAME {
+		resp.Ns = nil
 		return true
 	}
 	if q.Qtype != mdns.TypeA && q.Qtype != mdns.TypeAAAA {
@@ -621,7 +671,10 @@ func (h *Handler) rewriteHijackAnswer(w mdns.ResponseWriter, req, resp *mdns.Msg
 		}
 		return true
 	}
-	ttl := h.ttl
+	if aware && len(chain) > 0 {
+		owner = q.Name
+		chain = nil
+	}
 	if terminal != nil {
 		ttl = min(ttl, terminal.Ttl)
 	}

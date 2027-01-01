@@ -7,6 +7,11 @@ import (
 )
 
 type EdgePolicySettings struct {
+	CNAME       bool `json:"cname_enabled,omitempty"`
+	Depth       int  `json:"cname_depth,omitempty"`
+	Lifetime    int  `json:"cname_ttl,omitempty"`
+	Diagnostics bool `json:"cname_diagnostics,omitempty"`
+
 	Strategy string `json:"strategy"`
 	Enabled  bool   `json:"enabled"`
 	Timeout  int    `json:"timeout"`
@@ -277,4 +282,11 @@ func (s *Store) GamingStrategy() string {
 		return "hijack_all"
 	}
 	return "selective"
+}
+
+// EdgeSnapshotCurrent also checks the revision published with the rules.
+func (s *Store) EdgeSnapshotCurrent(expected EdgePolicySettings) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.edge == expected
 }

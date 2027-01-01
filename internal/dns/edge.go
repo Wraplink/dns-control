@@ -133,6 +133,9 @@ func (h *Handler) lookupEdge(w mdns.ResponseWriter, c edgeRequest, d string, t u
 		if cachedOnly {
 			return nil, false
 		}
+		if c.aware() {
+			c.event(w, "binding_miss", 0)
+		}
 		slices.Sort(ids)
 		_, probe := w.(*probeWriter)
 		payload, _ := json.Marshal(struct {
@@ -154,15 +157,33 @@ func (h *Handler) lookupEdge(w mdns.ResponseWriter, c edgeRequest, d string, t u
 				return nil, false
 			}
 		}
+		if c.aware() {
+			if b.agent != "" && b.agent != id {
+				c.event(w, "replacement", 0)
+			} else {
+				c.event(w, "backend_selection", 0)
+			}
+		}
 		b = binding{id, time.Now().Add(2 * time.Second)}
 		cache.Lock()
 		if cache.items == nil || len(cache.items) >= 8192 {
-			cache.items = make(map[bindingKey]binding)
+			if c.aware() {
+				if len(cache.items) >= 8192 {
+					cnameEvents.Add("cache_reset", 1)
+				}
+				// Avoid growing the map under the shared lock during a cold session burst.
+				cache.items = make(map[bindingKey]binding, 1024)
+			} else {
+				cache.items = make(map[bindingKey]binding)
+			}
 		}
 		cache.items[key] = b
 		cache.Unlock()
 		// Re-evaluate the selected ID against the latest allocation and health snapshot.
 		return h.lookupEdge(w, c, d, t, true)
+	}
+	if c.aware() && !cachedOnly {
+		c.event(w, "binding_hit", 0)
 	}
 	note(w, "agent", b.agent)
 	for _, ip := range ips[b.agent] {

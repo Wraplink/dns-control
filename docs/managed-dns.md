@@ -39,3 +39,7 @@ The in-process cache holds up to 8,192 logical IDs for two seconds. Its key incl
 DNS_ORIGIN_AGENT_URL and DNS_GAMING_EDGE_URLS remain authenticated origin pools. On a warm binding, a healthy configured HTTPS endpoint with a literal matching IPv4 gets first preference. Cold lookups and hostname-only endpoints retain pool selection. No endpoint is constructed from reported addresses. TLS validation, endpoint cooldown and fallback remain in force. Origin lookup region is not guaranteed to match TCP egress. Full Route uses the existing assigned destination. Verify the forwarding edge independently.
 
 The authenticated probe reads the same selection logic without allocating a session. A prediction before first use can differ from actual placement. Compare both controllers' policy revisions, entitlement freshness, agent timestamps, active lease expiry and SNI advertisements before diagnosing family divergence.
+
+With [CNAME-aware session affinity](cname-affinity.md) enabled, an eligible
+managed address answer is flattened at the original name instead of keeping
+the chain. The legacy behavior above remains the default.
