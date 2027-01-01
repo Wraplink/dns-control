@@ -19,7 +19,7 @@ func (c edgeRequest) aware() bool {
 
 func (c edgeRequest) event(w mdns.ResponseWriter, event string, depth int) {
 	cnameEvents.Add(event, 1)
-	if _, probe := w.(*probeWriter); probe {
+	if _, probe := probeFrom(w); probe {
 		note(w, "cname_"+event, depth)
 	}
 	if c.settings.Diagnostics {

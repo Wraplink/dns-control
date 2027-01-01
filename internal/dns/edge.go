@@ -137,7 +137,7 @@ func (h *Handler) lookupEdge(w mdns.ResponseWriter, c edgeRequest, d string, t u
 			c.event(w, "binding_miss", 0)
 		}
 		slices.Sort(ids)
-		_, probe := w.(*probeWriter)
+		_, probe := probeFrom(w)
 		payload, _ := json.Marshal(struct {
 			Entitlement, IP, Mode, Domain, Name string
 			Candidates                          []string

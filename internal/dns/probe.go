@@ -43,14 +43,14 @@ func (p *probeWriter) WriteMsg(m *mdns.Msg) error {
 type probeKey struct{}
 
 func probeContext(w mdns.ResponseWriter) context.Context {
-	if p, ok := w.(*probeWriter); ok {
+	if p, ok := probeFrom(w); ok {
 		return context.WithValue(context.Background(), probeKey{}, p)
 	}
 	return context.Background()
 }
 
 func note(w mdns.ResponseWriter, key string, value any) {
-	if p, ok := w.(*probeWriter); ok {
+	if p, ok := probeFrom(w); ok {
 		p.fields[key] = value
 	}
 }
@@ -60,6 +60,7 @@ func (h *Handler) Probe(ip net.IP, name string, qtype uint16) map[string]any {
 	p := &probeWriter{ip: ip, fields: map[string]any{"strategy": h.domains.GamingStrategy(), "allocation_revision": h.allocations.Revision(), "resolution_mode": "undecided"}}
 	probe := NewHandler(h.resolver, h.domains, h.allocations, h.entitlements, h.ttl, h.agents)
 	probe.SelectEdge = h.SelectEdge
+	probe.Guard = h.Guard
 	probe.agentMaxAge = h.agentMaxAge
 	probe.policiesAvailable = h.policiesAvailable
 	probe.ServeDNS(p, new(mdns.Msg).SetQuestion(mdns.Fqdn(name), qtype))

@@ -78,6 +78,7 @@ func main() {
 		}()
 		log.Printf("shared allocation synchronization enabled interval=5s max_stale=15s")
 	}
+	guard := new(dns.NodeGuard)
 	syncStatus := &api.DomainSyncStatus{Enabled: cfg.Backend.Enabled() && cfg.Node.Enabled(), MaxAge: 2*cfg.Node.RegisterInterval + 20*time.Second}
 
 	var entitlementStore *entitlement.Store
@@ -104,6 +105,9 @@ func main() {
 				cfg.Backend.URL,
 				cfg.Backend.ControlKey,
 			)
+			registryClient.Policy = func(disabled bool, blocked, excluded []string) {
+				guard.Update(disabled, blocked, 2*cfg.Node.RegisterInterval+20*time.Second, excluded...)
+			}
 			if authoritativeAgents {
 				refreshAgentSnapshot(registryClient, dnsAgentStore)
 				go runAgentSnapshotSync(registryClient, dnsAgentStore, cfg.Agent.ReconcileInterval)
@@ -157,6 +161,7 @@ func main() {
 	dnsHandler.SetAgentMaxAge(cfg.Agent.OfflineAfter)
 	dnsHandler.SetAllowLoopbackQueries(cfg.DNS.AllowLoopbackQueries)
 	if cfg.Backend.Enabled() && cfg.Node.Enabled() {
+		dnsHandler.Guard = guard
 		dnsHandler.SelectEdge = backendregistry.NewClient(cfg.Backend.URL, cfg.Backend.ControlKey).SelectEdge
 		activity := new(queryreport.Activity)
 		dnsHandler.ObserveActivity = activity.Observe
