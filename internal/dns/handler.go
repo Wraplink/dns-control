@@ -21,6 +21,7 @@ import (
 )
 
 type Handler struct {
+	Guard                *NodeGuard
 	SelectEdge           edgeSelector
 	bindings             bindingCache
 	ObserveActivity      func(string, time.Time)
@@ -77,6 +78,9 @@ func (h *Handler) ServeDNS(
 		return
 	}
 
+	if h.Guard != nil {
+		w = guardWriter{w, h.Guard, req}
+	}
 	// Authorize the packet source and select its mode from the same snapshot.
 	var clientAccess entitlement.Item
 	enforceAccess := h.entitlements != nil && !(h.allowLoopbackQueries && isLoopbackDNSClient(w))
@@ -116,7 +120,7 @@ func (h *Handler) ServeDNS(
 		defer choice.finish(time.Now())
 	}
 
-	if p, ok := w.(*probeWriter); ok {
+	if p, ok := probeFrom(w); ok {
 		p.fields["connection_mode"] = mode
 		if matched {
 			p.fields["policy"] = rule.Mode
@@ -851,7 +855,7 @@ func (h *Handler) SetAgentMaxAge(age time.Duration) {
 }
 
 func (h *Handler) healthyAgent(id string, leaseType allocation.Type) bool {
-	if h.agents == nil {
+	if h.agents == nil || h.Guard.Excluded(id) {
 		return false
 	}
 	agent, ok := h.agents.Get(id)

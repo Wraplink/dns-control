@@ -280,6 +280,10 @@ func (h *Handler) poll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.probe != nil && h.probe.Guard.Excluded(req.AgentID) {
+		writeJSON(w, 200, PollResponse{Revision: h.allocations.Revision()})
+		return
+	}
 	sniAvailable := min(req.Available.SNI, agent.Capacity.SNI)
 	routeAvailable := min(req.Available.Route, agent.Capacity.Route)
 	leases := h.allocations.Poll(req.AgentID, sniAvailable, routeAvailable)
@@ -336,6 +340,10 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	releases := req.LeaseIDs
+	if !h.sharedAllocations && h.probe != nil && h.probe.Guard.Excluded(req.AgentID) {
+		writeJSON(w, 200, HeartbeatResponse{OK: true, Registered: true, ReleaseLeaseIDs: req.LeaseIDs, EntitlementEnforced: true})
+		return
+	}
 	if !h.sharedAllocations {
 		releases = h.allocations.Heartbeat(req.AgentID, req.LeaseIDs)
 	}
@@ -389,6 +397,10 @@ func (h *Handler) report(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.LeaseID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "lease_id is required"})
+		return
+	}
+	if h.probe != nil && h.probe.Guard.Excluded(req.AgentID) {
+		writeJSON(w, 409, map[string]string{"error": "agent excluded"})
 		return
 	}
 	if _, registered := h.agents.Touch(req.AgentID); !registered {

@@ -7,14 +7,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 type Client struct {
+	applied    atomic.Int64
 	baseURL    string
 	controlKey string
 	httpClient *http.Client
+	Policy     func(bool, []string, []string)
 }
 
 type RegisterRequest struct {
@@ -47,6 +51,7 @@ func (c *Client) Register(ctx context.Context, request RegisterRequest) error {
 		return fmt.Errorf("create dns-control registration request: %w", err)
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
+	httpRequest.Header.Set("X-Node-Applied", strconv.FormatInt(c.applied.Load(), 10))
 	httpRequest.Header.Set("Accept", "application/json")
 	httpRequest.Header.Set("X-Network-Control-Key", c.controlKey)
 
@@ -57,7 +62,21 @@ func (c *Client) Register(ctx context.Context, request RegisterRequest) error {
 	defer response.Body.Close()
 
 	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
-		_, _ = io.Copy(io.Discard, response.Body)
+		if c.Policy != nil {
+			var p struct {
+				Version  int64
+				Disabled bool
+				Excluded []string
+				Blocked  []string
+			}
+			if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&p); err != nil {
+				return err
+			}
+			c.Policy(p.Disabled, p.Blocked, p.Excluded)
+			c.applied.Store(p.Version)
+		} else {
+			_, _ = io.Copy(io.Discard, response.Body)
+		}
 		return nil
 	}
 
